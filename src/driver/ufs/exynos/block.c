@@ -6,8 +6,9 @@
  *
  * Derived from the following file of Genode 25.11, with the code for the
  * 6.1 kernel only, with the block size of the device instead of 512 bytes
- * (UFS storage uses 4 KiB blocks), and without 'genhd_device_init', which
- * the kernel's block/genhd.c provides:
+ * (UFS storage uses 4 KiB blocks), with failed requests acknowledged as
+ * failed, and without 'genhd_device_init', which the kernel's block/genhd.c
+ * provides:
  *
  *   repos/dde_linux/src/lib/lx_emul/block.c
  */
@@ -142,6 +143,7 @@ struct genode_block_session_context
 {
 	struct gendisk              *disk;
 	struct genode_block_request *req;
+	bool                         success;
 };
 
 
@@ -150,7 +152,7 @@ static inline int block_handle_end_io(struct genode_block_session_context *ctx,
 {
 	struct genode_block_request * const req = ctx->req;
 
-	if (genode_block_ack_request(session, req, true))
+	if (genode_block_ack_request(session, req, ctx->success))
 		lx_user_handle_io();
 
 	return 1;
@@ -162,13 +164,10 @@ static void bio_end_io(struct bio *bio)
 	struct genode_block_request * const req =
 		(struct genode_block_request*) bio->bi_private;
 
-	struct genode_block_session_context ctx = { .req = req };
+	struct genode_block_session_context ctx = {
+		.req = req, .success = !bio->bi_status };
 
-	/*
-	 * A failed request is acknowledged as successful (see
-	 * 'block_handle_end_io'), and the kernel's own messages about the error
-	 * are rate-limited away. This message leaves a trace of it.
-	 */
+	/* the kernel's own messages about the error are rate-limited away */
 	if (bio->bi_status)
 		printk("Error: %s of %llu blocks at block %llu failed (status %u)\n",
 		       op_is_write(bio_op(bio)) ? "write" : "read",
@@ -192,7 +191,8 @@ static inline int block_sync(struct block_device * const bdev)
 }
 
 
-static inline void block_request(struct block_device         * const bdev,
+static inline void block_request(struct genode_block_session * const session,
+                                 struct block_device         * const bdev,
                                  struct genode_block_request * const request,
                                  bool                          write)
 {
@@ -211,8 +211,17 @@ static inline void block_request(struct block_device         * const bdev,
 	bio->bi_private        = request;
 
 	if (bio_add_page(bio, page, request->blk_cnt * block_size,
-	                 (unsigned long)request->addr & (PAGE_SIZE-1)))
+	                 (unsigned long)request->addr & (PAGE_SIZE-1))) {
 		submit_bio(bio);
+		return;
+	}
+
+	printk("Error: %s of %llu blocks at block %llu not submitted\n",
+	       write ? "write" : "read", (unsigned long long)request->blk_cnt,
+	       (unsigned long long)request->blk_nr);
+	bio_put(bio);
+	genode_block_ack_request(session, request, false);
+	genode_block_notify_peers();
 }
 
 
@@ -237,10 +246,10 @@ block_handle_session(struct genode_block_session_context * const ctx,
 
 		switch (req->op) {
 		case GENODE_BLOCK_READ:
-			block_request(bdev, req, false);
+			block_request(session, bdev, req, false);
 			break;
 		case GENODE_BLOCK_WRITE:
-			block_request(bdev, req, true);
+			block_request(session, bdev, req, true);
 			break;
 		case GENODE_BLOCK_SYNC:
 			genode_block_ack_request(session, req, block_sync(bdev));
