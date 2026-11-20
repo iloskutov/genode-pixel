@@ -13,6 +13,14 @@ The power management of the link is not used: the chip stays powered and
 the link stays out of its low-power states. The phone's boot loader leaves
 the PHY of the link isolated, bootstrap releases it.
 
+The driver starts once per boot. A second start in the same boot (the
+driver removed and added again) hangs the phone while the link comes up:
+the vendor's driver resets the link controller only in its power-off,
+which a driver that is killed never reaches, and the platform driver only
+gates the link's clocks when the driver goes. To switch WiFi off and on,
+the radio is blocked instead ('rfkill' in the driver's configuration,
+MüesliOS 'lf wifi off').
+
 The firmware of the chip is not part of Genode. The tool
 'tool/pull_wifi_firmware' copies it from a phone running Android into the
 tar archive 'contrib/pixel_wifi_firmware.tar'. The files are readable for
