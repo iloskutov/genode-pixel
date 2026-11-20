@@ -238,21 +238,22 @@ struct resource ioport_resource = {};
  */
 #include <linux/sched.h>
 
+/*
+ * A wait for I/O, e.g. for a free tag of a full block queue: as 'schedule',
+ * without the I/O-wait accounting
+ */
 void __sched io_schedule(void)
 {
-	lx_emul_trace_and_stop(__func__);
+	schedule();
 }
 
 
-void io_schedule_finish(int token)
-{
-	lx_emul_trace_and_stop(__func__);
-}
+void io_schedule_finish(int token) { }
 
 
 int io_schedule_prepare(void)
 {
-	lx_emul_trace_and_stop(__func__);
+	return 0;
 }
 
 
