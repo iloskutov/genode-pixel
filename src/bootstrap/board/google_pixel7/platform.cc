@@ -45,13 +45,16 @@ static void release_phy_isolation(unsigned pmu_register, char const *name)
 		PRIV_REG_WRITE   = 1,
 	};
 
-	using Smc = Hw::Psci_smc_functor;
+	/* SMC calling convention: x0..x3 in, the result in x0 */
+	auto smc = [] (Genode::umword_t func, Genode::umword_t a0,
+	               Genode::umword_t a1,   Genode::umword_t a2) {
+		Genode::umword_t r0 = 0, r1 = 0, r2 = 0, r3 = 0;
+		Hw::Psci_smc_functor::call(func, a0, a1, a2, 0, 0, 0, 0, r0, r1, r2, r3);
+		return int(r0); };
 
-	int const value = Smc::call(SMC_CMD_PRIV_REG, pmu_register,
-	                            PRIV_REG_READ, 0);
+	int const value = smc(SMC_CMD_PRIV_REG, pmu_register, PRIV_REG_READ, 0);
 
-	if (Smc::call(SMC_CMD_PRIV_REG, pmu_register, PRIV_REG_WRITE,
-	              (unsigned)value | 1))
+	if (smc(SMC_CMD_PRIV_REG, pmu_register, PRIV_REG_WRITE, (unsigned)value | 1))
 		Genode::error("failed to release the isolation of the ", name, " PHY");
 }
 

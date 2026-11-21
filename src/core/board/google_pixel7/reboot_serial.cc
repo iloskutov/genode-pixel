@@ -221,15 +221,19 @@ namespace Rsbm {
 		PSCI_SYSTEM_RESET      = 0x84000009,
 	};
 
-	Hw::Psci_smc_functor::call(SMC_CMD_PRIV_REG, PMU_REBOOT_REASON,
-	                           PRIV_REG_WRITE, REBOOT_REASON_FASTBOOT);
+	auto smc = [] (Genode::umword_t func, Genode::umword_t a0,
+	               Genode::umword_t a1,   Genode::umword_t a2) {
+		Genode::umword_t r0, r1, r2, r3;
+		Hw::Psci_smc_functor::call(func, a0, a1, a2, 0, 0, 0, 0, r0, r1, r2, r3); };
+
+	smc(SMC_CMD_PRIV_REG, PMU_REBOOT_REASON, PRIV_REG_WRITE, REBOOT_REASON_FASTBOOT);
 
 	Rsbm::write(REBOOT_REASON_FASTBOOT);
 
 	/* let the UART send the lines of the RSBM write */
 	Rsbm::delay_us(100000);
 
-	Hw::Psci_smc_functor::call(PSCI_SYSTEM_RESET, 0, 0, 0);
+	smc(PSCI_SYSTEM_RESET, 0, 0, 0);
 
 	for (;;);
 }
