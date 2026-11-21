@@ -23,7 +23,23 @@
 #define _SRC__INCLUDE__HW__SPEC__ARM_64__GOOGLE_PIXEL7_BOARD_H_
 
 #include <drivers/uart/samsung_exynos.h>
-#include <hw/spec/arm/boot_info.h>
+
+namespace Board {
+
+	/*
+	 * What bootstrap hands to core: the boot loader's device tree (its
+	 * /chosen node has the IMEIs and the kernel command line), in place, and
+	 * the copy of its bootconfig (the 'androidboot.*' options), which core
+	 * offers as ROMs 'boot_dtb' and 'boot_config'; size 0 if there is none
+	 */
+	struct Boot_info
+	{
+		Genode::addr_t dtb_addr;
+		Genode::size_t dtb_size;
+		Genode::addr_t bootconfig_addr;
+		Genode::size_t bootconfig_size;
+	};
+}
 
 namespace Hw::Google_pixel7_board {
 

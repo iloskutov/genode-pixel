@@ -395,7 +395,8 @@ __done:
 	mov     w15, #'*'
 	putc
 
-	/* Jump to Genode entry point */
+	/* Jump to Genode entry point, with the device tree as the boot loader passed it */
+	mov     x0, x24
 	br      x22
 
 
