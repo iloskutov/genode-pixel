@@ -104,7 +104,7 @@ config
     + service Report
     + service ROM
   + config
-    + policy | label: rild_modem -> config    | report: modem_console -> config
+    + policy | label: rild_modem -> modem_config | report: modem_console -> config
     + policy | label: modem_console -> state | report: rild_modem -> state
     + policy | label: modem_config -> data   | report: modem_console -> data
     + policy | label: router_config -> data  | report: modem_console -> data

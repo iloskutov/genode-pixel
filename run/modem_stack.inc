@@ -6,7 +6,7 @@
 # interfaces, rfsd the CP's file requests, shared_modem_platform configures
 # the CP. All of them use the device nodes of 'pixel_modem'. 'rild_modem'
 # talks to rild's radio interfaces and offers the modem as config ROM
-# ("rild_modem -> config") and state report ("rild_modem -> state") of
+# ("rild_modem -> modem_config") and state report ("rild_modem -> state") of
 # 'report_rom'.
 #
 # The files of the phone are not part of Genode. 'tool/pull_modem_files'
@@ -395,8 +395,8 @@ proc modem_stack_start_nodes { fw_version ril_log_level pixel_modem_config } {
 + start rild_modem | caps: 300 | ram: 16M
   + route
     + service Android_binder   | + child modem_orchestrator
-    + service ROM | label: config   | + child report_rom
-    + service ROM | label: settings | + parent | label: rild_modem_settings
+    + service ROM | label: modem_config | + child report_rom
+    + service ROM | label: settings     | + parent | label: rild_modem_settings
     + service Report           | + child report_rom
     + service Android_property | + child android_prop
     + service Timer            | + child timer

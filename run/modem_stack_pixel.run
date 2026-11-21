@@ -75,7 +75,7 @@ config
     + service Report
     + service ROM
   + config
-    + policy | label: rild_modem -> config    | report: modem_console -> config
+    + policy | label: rild_modem -> modem_config | report: modem_console -> config
     + policy | label: modem_console -> state | report: rild_modem -> state
   + route | + any-service | + parent
 } [modem_pixel_drivers] [modem_stack_start_nodes $fw_version $ril_log_level \
