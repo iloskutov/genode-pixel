@@ -165,8 +165,10 @@ proc modem_stack_start_nodes { fw_version ril_log_level pixel_modem_config } {
   + binary vfs
   + provides | + service File_system
   + config
-    + vfs | + ext4
-    + policy | label_suffix: modem_img -> / | root: /images/} $fw_version {/ | writeable: no
+    + vfs
+      + dir dev | + block | name: modem_a
+      + dir fs  | + ext4 | block: /dev/modem_a
+    + policy | label_suffix: modem_img -> / | root: /fs/images/} $fw_version {/ | writeable: no
   + route
     + service Block | + child part_block
     + any-service   | + parent

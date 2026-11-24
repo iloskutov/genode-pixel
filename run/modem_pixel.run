@@ -77,8 +77,10 @@ config
 + start vfs | caps: 200 | ram: 32M
   + provides | + service File_system
   + config
-    + vfs | + ext4
-    + default-policy | root: / | writeable: no
+    + vfs
+      + dir dev | + block | name: modem_a
+      + dir fs  | + ext4 | block: /dev/modem_a
+    + default-policy | root: /fs | writeable: no
   + route
     + service Block | + child part_block
     + any-service   | + parent
