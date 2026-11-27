@@ -143,6 +143,9 @@ create_boot_directory
 import_from_depot iloskutov_pixel7/src/mesa26/2026-10-31 \
                   iloskutov_pixel7/src/glmark2_26/2026-10-31
 
+# the Mesa driver is a tar of its own in the archive (not in the API)
+exec tar xf [run_dir]/genode/mesa26_gpu-panfrost.tar -C [run_dir]/genode
+
 install_config {
 config
 + parent-provides
