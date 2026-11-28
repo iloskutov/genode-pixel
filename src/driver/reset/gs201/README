@@ -1,0 +1,23 @@
+Reset of the Google Pixel 7
+
+The driver 'gs201_reset' resets the phone once its ROM 'system' (Sculpt's
+system state) has 'state: reset':
+
+! system | state: reset | reason: bootloader
+
+With 'reason: bootloader', the boot loader stays in fastboot afterwards,
+where the next image can be started via 'fastboot boot'. Otherwise it
+boots as after power-on.
+
+The boot loader takes the boot mode from the reboot reason in a register
+of the PMU and from the storage tag RSBM of the MAX77759, both written as
+by the vendor kernel's reboot driver (pixel-reboot). The PMU register is
+written by the secure monitor, RSBM via the registers of the MAX77759's
+PMIC: the I2c session of the driver reaches bus address 0x66 of hsi2c13
+('gs201_i2c'), with messages of up to 8 bytes:
+
+! + allow  | bus_address: 0x66
+! + policy | label_prefix: reset | bus_address: 0x66 | max_write: 8
+
+The secure monitor and PSCI's SYSTEM_RESET are called via core's system
+control, which needs 'managing_system: yes' at the start of the driver.
