@@ -568,12 +568,14 @@ struct kobject * firmware_kobj;
 
 
 /*
- * drivers/of/device.c — ARM64 DMA ops
+ * drivers/of/device.c — ARM64 DMA ops: only the coherency of the device
+ * tree's 'dma-coherent', which the DMA mapping honors (lx_emul_6_1's
+ * kernel/dma/mapping.c)
  */
 void arch_setup_dma_ops(struct device * dev,u64 dma_base,u64 size,
                          const struct iommu_ops * iommu,bool coherent)
 {
-	lx_emul_trace(__func__);
+	dev->dma_coherent = coherent;
 }
 
 

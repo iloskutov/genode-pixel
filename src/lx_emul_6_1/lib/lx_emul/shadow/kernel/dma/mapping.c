@@ -17,6 +17,18 @@
 #include <linux/dma-mapping.h>
 #include <linux/version.h>
 
+/*
+ * A device with 'dma-coherent' in its device tree (dev->dma_coherent, set by
+ * arch_setup_dma_ops) snoops the CPU caches: no cache maintenance for its
+ * buffers, as in Linux. It cost the UFS driver ~1.5 ms of CPU per MiB, the
+ * invalidation a kernel call per page.
+ */
+static inline bool coherent(struct device *dev)
+{
+	return dev && dev->dma_coherent;
+}
+
+
 void * dma_alloc_attrs(struct device * dev,
                        size_t          size,
                        dma_addr_t    * dma_handle,
@@ -91,8 +103,9 @@ unsigned int dma_map_sg_attrs(struct device          *dev,
 		if (!sg->dma_address)
 			return 0;
 		sg_dma_len(sg) = sg->length;
-		lx_emul_mem_cache_clean_invalidate(page_address(sg_page(sg))
-		                                   + sg->offset, sg->length);
+		if (!coherent(dev))
+			lx_emul_mem_cache_clean_invalidate(page_address(sg_page(sg))
+			                                   + sg->offset, sg->length);
 	}
 
 	return nents;
@@ -109,7 +122,7 @@ void dma_unmap_sg_attrs(struct device         * dev,
 	struct scatterlist *sg;
 	unsigned long virt_addr;
 
-	if (dir != DMA_FROM_DEVICE)
+	if (dir != DMA_FROM_DEVICE || coherent(dev))
 		return;
 
 	for_each_sg(sgl, sg, nents, i) {
@@ -141,7 +154,8 @@ dma_addr_t dma_map_page_attrs(struct device * dev,
 	dma_addr_t    const dma_addr  = page_to_phys(page);
 	unsigned long const virt_addr = (unsigned long)page_to_virt(page);
 
-	lx_emul_mem_cache_clean_invalidate((void *)(virt_addr + offset), size);
+	if (!coherent(dev))
+		lx_emul_mem_cache_clean_invalidate((void *)(virt_addr + offset), size);
 	return dma_addr + offset;
 }
 
@@ -154,7 +168,7 @@ void dma_unmap_page_attrs(struct device * dev,
 {
 	unsigned long const virt_addr = lx_emul_mem_virt_addr((void*)addr);
 
-	if (!virt_addr)
+	if (!virt_addr || coherent(dev))
 		return;
 
 	if (dir == DMA_FROM_DEVICE)
@@ -171,7 +185,7 @@ void __dma_sync_single_for_cpu(struct device *dev, dma_addr_t addr,
 {
 	unsigned long const virt_addr = lx_emul_mem_virt_addr((void*)addr);
 
-	if (!virt_addr)
+	if (!virt_addr || coherent(dev))
 		return;
 
 	lx_emul_mem_cache_invalidate((void *)virt_addr, size);
@@ -188,7 +202,7 @@ void __dma_sync_single_for_device(struct device *dev, dma_addr_t addr,
 {
 	unsigned long const virt_addr = lx_emul_mem_virt_addr((void*)addr);
 
-	if (!virt_addr)
+	if (!virt_addr || coherent(dev))
 		return;
 
 	lx_emul_mem_cache_clean_invalidate((void *)virt_addr, size);
