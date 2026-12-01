@@ -255,11 +255,17 @@ Bootstrap::Platform::Board::Board()
 		 * memory of the device tree: the security chip (gsa@90200000,
 		 * 4 MiB), the AoC DSP (aoc@94000000, 48 MiB), the modem (cp_rmem_1,
 		 * cp_rmem, cp_msi_rmem), and the boot loader's framebuffer
-		 * (0xfac00000, 10 MiB), which the display keeps scanning out
+		 * (0xfac00000, 10 MiB), which the display keeps scanning out;
+		 * and without the memory the boot loader hands to the secure world
+		 * (its log: "secure dram base 0xb7200000, size 0x8e00000", "secure
+		 * PGTBL base 0xe0000000, size 58720256"): an access from the normal
+		 * world ends in an SError
 		 */
 		Memory_region { 0x80000000, 0x10200000 },  /* before gsa */
 		Memory_region { 0x90600000, 0x03a00000 },  /* after gsa, before aoc */
-		Memory_region { 0x97000000, 0x51000000 },  /* after aoc, before cp_rmem_1 */
+		Memory_region { 0x97000000, 0x20200000 },  /* after aoc, before the secure DRAM */
+		Memory_region { 0xc0000000, 0x20000000 },  /* before the secure page tables */
+		Memory_region { 0xe3800000, 0x04800000 },  /* before cp_rmem_1 */
 		Memory_region { 0xea000000, 0x00400000 },  /* between cp_rmem_1 and cp_rmem */
 		Memory_region { 0xeac00000, 0x0b600000 },  /* after cp_rmem, before cp_msi_rmem */
 		Memory_region { 0xf6201000, 0x049ff000 },  /* after cp_msi_rmem, before fb */
