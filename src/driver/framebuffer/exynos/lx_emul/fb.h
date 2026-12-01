@@ -22,8 +22,23 @@ void lx_emul_framebuffer_ready(void * base, unsigned long size,
                                unsigned xres, unsigned yres);
 
 /* paint captured changes (Genode side), non-zero if the framebuffer changed;
- * 'may_stop': stop capturing when nothing changed, until the wakeup */
-int lx_emul_framebuffer_capture(int may_stop);
+ * 'may_stop': stop capturing when nothing changed, until the wakeup;
+ * 'index': the scan-out buffer that is shown next (capture_scanout) */
+int lx_emul_framebuffer_capture(int may_stop, unsigned index);
+
+/* framebuffer over capture buffer 'index' (capture_scanout), NULL while the
+ * driver's own buffer is shown */
+void *lx_emul_framebuffer_scanout_fb(unsigned index);
+
+/* framebuffer (BGRX, unpadded rows) over memory at a device address, NULL
+ * on failure, and its release (only while no plane shows it) */
+void *lx_emul_framebuffer_import_fb(unsigned long dma_addr, unsigned long size,
+                                    unsigned width, unsigned height);
+void  lx_emul_framebuffer_import_fb_free(void *fb);
+
+/* dma-buf over memory the driver did not allocate (lx_emul.c) */
+struct dma_buf;
+struct dma_buf *lx_emul_dma_buf_import(unsigned long dma_addr, unsigned long size);
 
 /* nitpicker's wakeup after 'capture_stopped': resume the update task */
 void lx_emul_framebuffer_wakeup(void);

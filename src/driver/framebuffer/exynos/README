@@ -8,3 +8,11 @@ by the boot loader. It needs the ports 'pixel_linux', 'google_display', and
 The scenario 'run/exynos_fb_pixel' shows a test pattern on the display:
 
 ! make run/exynos_fb_pixel KERNEL=hw BOARD=google_pixel7
+
+With the config attribute 'capture_scanout' (default yes, read at start),
+the display scans out nitpicker's capture buffers instead of copying them
+into the driver's own buffer. The driver opens two Capture sessions and
+shows their buffers in turn, imported into the display's address space
+through the display SysMMU (Dma session of the platform driver, policy
+'dma_import: yes'). If an import fails, it copies as with 'capture_scanout'
+set to no.

@@ -296,6 +296,91 @@ struct dma_buf *dma_heap_buffer_alloc(struct dma_heap *heap, size_t len,
 
 
 /*
+ * DMA-BUF over memory that is not the driver's: a capture buffer of
+ * nitpicker, imported into the display's address space by the platform
+ * driver (Dma session, main.cc). The driver knows the device address and the size
+ * only. It never maps the buffer, so there is no vmap, and releasing the
+ * dma-buf frees the bookkeeping, not the memory.
+ *
+ * exynos-drm takes the device address of a GEM object from the first entry
+ * of the attachment's sg table (exynos_drm_gem_prime_import_sg_table) and
+ * reads nothing else of it: the entry has no page.
+ */
+
+struct lx_import_buffer
+{
+	unsigned long dma_addr;
+	size_t        size;
+};
+
+
+static struct sg_table *lx_import_map_dma_buf(struct dma_buf_attachment *attach,
+                                              enum dma_data_direction dir)
+{
+	struct lx_import_buffer *buf = attach->dmabuf->priv;
+	struct sg_table         *sgt = kzalloc(sizeof(*sgt), GFP_KERNEL);
+
+	if (!sgt)
+		return ERR_PTR(-ENOMEM);
+
+	if (sg_alloc_table(sgt, 1, GFP_KERNEL)) {
+		kfree(sgt);
+		return ERR_PTR(-ENOMEM);
+	}
+
+	sgt->sgl->length         = buf->size;
+	sg_dma_address(sgt->sgl) = buf->dma_addr;
+	sg_dma_len(sgt->sgl)     = buf->size;
+	return sgt;
+}
+
+
+static void lx_import_release(struct dma_buf *dmabuf)
+{
+	kfree(dmabuf->priv);
+}
+
+
+static const struct dma_buf_ops lx_import_buf_ops = {
+	.map_dma_buf   = lx_import_map_dma_buf,
+	.unmap_dma_buf = lx_heap_unmap_dma_buf,
+	.release       = lx_import_release,
+};
+
+
+struct dma_buf *lx_emul_dma_buf_import(unsigned long dma_addr, unsigned long size)
+{
+	DEFINE_DMA_BUF_EXPORT_INFO(exp_info);
+	struct lx_import_buffer *buf;
+	struct dma_buf          *dmabuf;
+
+	/* sg lengths are 32 bit, and so is the DPP's base-address register */
+	if (!size || (size & ~PAGE_MASK) || (dma_addr & ~PAGE_MASK)
+	 || (u64)dma_addr + size > 1ULL << 32)
+		return ERR_PTR(-EINVAL);
+
+	buf = kzalloc(sizeof(*buf), GFP_KERNEL);
+	if (!buf)
+		return ERR_PTR(-ENOMEM);
+
+	buf->dma_addr = dma_addr;
+	buf->size     = size;
+
+	exp_info.exp_name = "import";
+	exp_info.ops      = &lx_import_buf_ops;
+	exp_info.size     = size;
+	exp_info.flags    = O_RDWR;
+	exp_info.priv     = buf;
+
+	dmabuf = dma_buf_export(&exp_info);
+	if (IS_ERR(dmabuf))
+		kfree(buf);
+
+	return dmabuf;
+}
+
+
+/*
  * Reserved memory of the boot loader's framebuffer (display handover)
  *
  * lx_emul does not scan /reserved-memory at boot. The region is looked up

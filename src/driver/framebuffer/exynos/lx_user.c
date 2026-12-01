@@ -12,9 +12,14 @@
  * The s6e3fc3 panel runs in MIPI command mode: it keeps showing its own
  * frame memory until DECON sends a new frame, which exynos-drm does on an
  * atomic commit. As in Genode's Intel display driver, one task paints the
- * captured changes (Genode side) and then commits, round after round (10 ms
- * apart); after a few rounds without changes it stops capturing and sleeps
- * until nitpicker's wakeup.
+ * captured changes (Genode side) and then commits, round after round (the
+ * next right after a commit, 10 ms apart without changes); after a few
+ * rounds without changes it stops capturing and sleeps until nitpicker's
+ * wakeup.
+ *
+ * With capture_scanout (main.cc), the display reads nitpicker's two capture
+ * buffers through the display SysMMU instead of the driver's own buffer: a
+ * round captures into the buffer that is not shown and commits it.
  *
  * Display off/on is DPMS (drm_client_modeset_dpms): an atomic commit with
  * the CRTC inactive/active, i.e. the vendor's full disable (panel sleep-in,
@@ -46,6 +51,7 @@
 #include <linux/slab.h>
 #include <drm/drm_client.h>
 #include <drm/drm_device.h>
+#include <drm/drm_drv.h>
 #include <drm/drm_fourcc.h>
 #include <drm/drm_framebuffer.h>
 #include <drm/drm_gem.h>
@@ -69,6 +75,7 @@ static unsigned            brightness_percent;
 
 static struct drm_client_dev     client;
 static struct drm_client_buffer *buffer;
+static unsigned                  back;   /* scan-out buffer shown next */
 
 
 static struct drm_display_mode const *client_mode(void)
@@ -293,6 +300,104 @@ static int client_setup(void)
 
 
 /*
+ * Framebuffer over memory the driver did not allocate: a capture buffer of
+ * nitpicker, which the Genode side imported into the display's address
+ * space (main.cc)
+ */
+
+struct import_fb
+{
+	struct drm_framebuffer *fb;
+	u32                     handle;   /* of the GEM object, client.file */
+};
+
+
+void *lx_emul_framebuffer_import_fb(unsigned long dma_addr, unsigned long size,
+                                    unsigned width, unsigned height)
+{
+	struct drm_mode_fb_cmd2 req = { };
+	struct drm_gem_object *obj;
+	struct dma_buf *dmabuf;
+	struct import_fb *l;
+	int err;
+
+	l = kzalloc(sizeof(*l), GFP_KERNEL);
+	if (!l)
+		return NULL;
+
+	dmabuf = lx_emul_dma_buf_import(dma_addr, size);
+	if (IS_ERR(dmabuf))
+		goto failed;
+
+	obj = client.dev->driver->gem_prime_import(client.dev, dmabuf);
+
+	/* the GEM object holds the dma-buf, or nobody does */
+	dma_buf_put(dmabuf);
+	if (IS_ERR(obj))
+		goto failed;
+
+	err = drm_gem_handle_create(client.file, obj, &l->handle);
+
+	/* the handle holds the GEM object, or nobody does */
+	drm_gem_object_put(obj);
+	if (err)
+		goto failed;
+
+	req.width        = width;
+	req.height       = height;
+	req.pixel_format = DRM_FORMAT_BGRX8888;
+	req.handles[0]   = l->handle;
+	req.pitches[0]   = width * 4;
+
+	err = drm_mode_addfb2(client.dev, &req, client.file);
+	if (!err)
+		l->fb = drm_framebuffer_lookup(client.dev, client.file, req.fb_id);
+	if (!l->fb) {
+		if (!err)
+			drm_mode_rmfb(client.dev, req.fb_id, client.file);
+		drm_gem_handle_delete(client.file, l->handle);
+		goto failed;
+	}
+
+	/* drop the lookup reference, the file keeps the framebuffer */
+	drm_framebuffer_put(l->fb);
+	return l;
+
+failed:
+	kfree(l);
+	return NULL;
+}
+
+
+/*
+ * Only for a framebuffer that no plane shows any more: removing one that
+ * is shown makes DRM commit the plane off by itself
+ */
+void lx_emul_framebuffer_import_fb_free(void *fb)
+{
+	struct import_fb *l = fb;
+
+	if (!l)
+		return;
+
+	drm_mode_rmfb(client.dev, l->fb->base.id, client.file);
+
+	/* the last reference of the GEM object, which drops the dma-buf */
+	drm_gem_handle_delete(client.file, l->handle);
+	kfree(l);
+}
+
+
+/* the framebuffer shown for scan-out buffer 'index' */
+static struct drm_framebuffer *scanout_fb(unsigned index)
+{
+	struct import_fb *l = lx_emul_framebuffer_scanout_fb(index);
+
+	return l ? l->fb : buffer->fb;
+}
+
+
+/*
  * Percent of the panel's normal range: s6e3fc3 levels 4..2047, above is
  * high brightness mode (brightness_capability in the panel driver). The
  * levels are about linear in light (2..500 nits), the eye is not: the
@@ -324,7 +429,7 @@ enum { CAPTURE_RATE_MS = 10, ATTEMPTS_BEFORE_STOP = 7 };
 static int client_task_func(void *data)
 {
 	int const err  = client_setup();
-	bool      idle = false;
+	bool      idle = false, committed = false;
 
 	for (;;) {
 		if (!err && power_pending) {
@@ -371,19 +476,31 @@ static int client_task_func(void *data)
 		 * without changes the capture stops until nitpicker's wakeup.
 		 */
 		wakeup_pending = false;
+		committed      = false;
 
 		if (err || !display_on) {
 			idle = true;
 		} else {
 			bool const may_stop = ++unchanged >= ATTEMPTS_BEFORE_STOP;
 
-			if (lx_emul_framebuffer_capture(may_stop)) {
-				int const ret = drm_client_modeset_commit(&client);
+			if (lx_emul_framebuffer_capture(may_stop, back)) {
+				struct drm_mode_set *modeset;
+				int ret;
 
+				/* show the buffer just painted, paint the other one next */
+				mutex_lock(&client.modeset_mutex);
+				drm_client_for_each_modeset(modeset, &client)
+					if (modeset->num_connectors)
+						modeset->fb = scanout_fb(back);
+				mutex_unlock(&client.modeset_mutex);
+				back ^= 1;
+
+				ret = drm_client_modeset_commit(&client);
 				if (ret)
 					printk("genode_fb: flush commit failed: %d\n", ret);
 				unchanged = 0;
 				idle      = false;
+				committed = true;
 			} else {
 				idle = may_stop;
 			}
@@ -396,9 +513,16 @@ static int client_task_func(void *data)
 		if (power_pending || brightness_pending || wakeup_pending)
 			continue;
 
+		/*
+		 * After a commit the next round starts at once: the commit itself
+		 * waited for the panel's frame, a sleep on top of it cost a whole
+		 * refresh period per update (20 instead of 30 full-screen updates
+		 * per second, measured 2026-10). Rounds without changes are paced
+		 * by the sleep.
+		 */
 		if (idle)
 			lx_emul_task_schedule(true);
-		else
+		else if (!committed)
 			msleep(CAPTURE_RATE_MS);
 	}
 	return 0;
