@@ -31,6 +31,12 @@ requests, the clocks
 stay as the boot loader left them. The policy, e.g. cpu_placer of
 genode-muesli, is another component.
 
+It drives the three display SysMMUs (device 'sysmmu_dpu' of type
+"samsung,sysmmu-v8") as IOMMU of the display 'dpu', with one page table for
+all three. Translation is on while a session has the display acquired. The
+config attribute 'sysmmu_verbose' logs the register writes of the enable
+sequence.
+
 Host tests of the request planning and of the step tables:
 
 ! make -C repos/pixel/src/driver/platform/gs201/test

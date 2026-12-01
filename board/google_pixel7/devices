@@ -63,13 +63,35 @@ devices
   + clock usi13-pclk
   + clock usi13-i2c-mode
 
++ device sysmmu_dpu | type: samsung,sysmmu-v8
+  .
+  . The three display SysMMUs (sysmmu@1C100000 "DPU L0/L1", @1C110000
+  . "L2/L3", @1C120000 "L4/L5/W"), driven by the platform driver itself as
+  . IOMMU of 'dpu' (src/driver/platform/gs201/sysmmu.h), one page table for
+  . all three. Non-secure fault interrupts: SPI 280, 283, 286 of the device
+  . tree. Register 0x00c of an instance must not be touched (external
+  . abort). The reserved memory is the boot loader's framebuffer, which the
+  . backend maps one to one (it cannot be reserved memory of 'dpu': that
+  . device has the range as io_mem, and core hands an I/O-memory range out
+  . only once).
+  .
+  + io_mem | address: 0x1c100000 | size: 0x10000
+  + io_mem | address: 0x1c110000 | size: 0x10000
+  + io_mem | address: 0x1c120000 | size: 0x10000
+  + irq | number: 312
+  + irq | number: 315
+  + irq | number: 318
+  + reserved_memory | address: 0xfac00000 | size: 0xa00000
+  + power-domain dpu-power
+
 + device dpu | type: samsung,exynos-decon
   .
   . Display processing unit: DECON0 and all DPP channels, as described
   . by the device-tree nodes drmdecon@1C240000, drmdpp@1C0B[0-9]000, and
   . disp_ss. An interrupt number is the SPI number of the device tree
-  . plus 32.
+  . plus 32. It reads memory through the display SysMMUs.
   .
+  + io_mmu sysmmu_dpu
   + io_mem | address: 0x1c0b0000 | size: 0xa000  | . DPP DMA 0-7
   + io_mem | address: 0x1c0be000 | size: 0x1000  | . CGC DMA
   + io_mem | address: 0x1c0d0000 | size: 0x6000  | . DPP 0-5

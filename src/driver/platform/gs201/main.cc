@@ -26,6 +26,7 @@
 #include <acpm.h>
 #include <rtc.h>
 #include <cpufreq.h>
+#include <sysmmu.h>
 #include <common.h>
 
 namespace Driver { struct Main; };
@@ -38,6 +39,15 @@ struct Driver::Main
 	Signal_handler<Main>   _config_handler { _env.ep(), *this,
 	                                         &Main::_handle_config };
 	void _handle_config();
+
+	/*
+	 * IOMMU backend of the display SysMMUs (device type "samsung,sysmmu-v8"
+	 * of the devices ROM), config sysmmu_verbose="yes" logs the register
+	 * writes of its enable sequence
+	 */
+	Sysmmu::Io_mmu_factory _sysmmu {
+		_env, _common.devices()._io_mmu_factories,
+		_config_rom.node().attribute_value("sysmmu_verbose", false) };
 
 	Fixed_clock _osc_clk { _common.devices().clocks(), "oscclk",
 	                       Clock::Rate { 26*1000*1000 } };
@@ -61,6 +71,12 @@ struct Driver::Main
 	{
 		_config_rom.sigh(_config_handler);
 		_handle_config();
+
+		/*
+		 * Acquire the IOMMU devices (their power domains and clocks exist
+		 * by now) before the first session can ask for a device
+		 */
+		_common.devices().finalize_devices_preparation();
 		_common.announce_service();
 	}
 };
