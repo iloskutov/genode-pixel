@@ -17,6 +17,9 @@
  *   alloc_vram / free_vram   exchange buffers (plain RAM)
  *   execute / complete       one message = one ioctl
  *   map_cpu                  dataspace of a buffer object (GEM handle)
+ *   import_vram              dataspace of the client for Op::BO_IMPORT,
+ *                            which the session serves itself (import at
+ *                            the platform driver, then 'lx_drm_bo_import')
  */
 
 /*
@@ -51,8 +54,12 @@ namespace Gpu {
 	using namespace Genode;
 
 	struct Worker;
+	struct Import;
+	struct Imported_vram;
 	class  Session_component;
 	class  Root;
+
+	using Imported_vram_space = Id_space<Imported_vram>;
 
 	using Root_component = Genode::Root_component<Session_component,
 	                                              Genode::Multiple_clients>;
@@ -81,6 +88,7 @@ ASSERT_SAME_OP(SYNCOBJ_TIMELINE_WAIT) ASSERT_SAME_OP(SYNCOBJ_QUERY)
 ASSERT_SAME_OP(SYNCOBJ_TRANSFER)      ASSERT_SAME_OP(SYNCOBJ_TIMELINE_SIGNAL)
 ASSERT_SAME_OP(FD_CLOSE)              ASSERT_SAME_OP(BO_SYNC)
 ASSERT_SAME_OP(TEST_SLEEP)            ASSERT_SAME_OP(BO_QUERY_INFO)
+ASSERT_SAME_OP(BO_MMAP_OFFSET)        ASSERT_SAME_OP(BO_IMPORT)
 
 static_assert((unsigned)Gpu::Panthor::Header::FLAG_SAMPLE_FLUSH_ID
            == (unsigned)LX_DRM_FLAG_SAMPLE_FLUSH_ID);
@@ -101,6 +109,7 @@ static Gpu::Panthor::Op const _ops[] = {
 	Gpu::Panthor::Op::SYNCOBJ_TRANSFER,      Gpu::Panthor::Op::SYNCOBJ_TIMELINE_SIGNAL,
 	Gpu::Panthor::Op::FD_CLOSE,              Gpu::Panthor::Op::BO_SYNC,
 	Gpu::Panthor::Op::TEST_SLEEP,            Gpu::Panthor::Op::BO_QUERY_INFO,
+	Gpu::Panthor::Op::BO_MMAP_OFFSET,        Gpu::Panthor::Op::BO_IMPORT,
 };
 
 
@@ -109,6 +118,105 @@ extern "C" struct task_struct *lx_user_task;
 extern "C" void               *lx_user_task_args;
 extern "C" struct task_struct *lx_user_new_gpu_task(int (*func)(void *), void *args);
 extern "C" void                lx_user_destroy_gpu_task(struct task_struct *);
+
+
+/**
+ * Dataspace of a client, registered with 'import_vram' for Op::BO_IMPORT
+ *
+ * Allocated from the driver's heap. Destroyed when the buffer object made
+ * of it is gone (the client's id is forgotten then) or with the session.
+ */
+struct Gpu::Imported_vram
+{
+	Imported_vram(Imported_vram const &) = delete;
+	Imported_vram &operator = (Imported_vram const &) = delete;
+
+	Dataspace_capability const ds;
+
+	Imported_vram_space::Element const elem;
+
+	/* import of the dataspace while its buffer object exists */
+	Import *import { nullptr };
+
+	Imported_vram(Imported_vram_space &space, Vram_id id, Dataspace_capability ds)
+	:
+		ds(ds), elem(*this, space, Imported_vram_space::Id { .value = id.value })
+	{ }
+};
+
+
+/**
+ * Range of a client's dataspace imported at the platform driver
+ *
+ * Owned by the buffer object made of it ('lx_drm_bo_import'), which may
+ * outlive the session: a mapping in a VM that is destroyed later, a task
+ * that is blocked when the session is closed.
+ */
+struct Gpu::Import
+{
+	Genode::addr_t const bus_addr;
+
+	/* registration in the session, cut when the session is closed */
+	Imported_vram *vram;
+};
+
+
+/**
+ * Import the first 'size' bytes of a client's dataspace
+ *
+ * As 'Dma::Connection::import', which upgrades the Dma session until the
+ * import is paid for. The session pays for the whole dataspace, whose size
+ * the driver does not know, and the size of the request is the client's
+ * claim: the upgrades start small and double, so that the donation stays
+ * below twice the real cost, and stop when the driver cannot spare the
+ * next step. They are not repeated forever ('Env::upgrade' does not report
+ * an upgrade that the parent refused, the doubling ends the loop then).
+ */
+static Dma::Session::Import_result _dma_import(Genode::Dataspace_capability ds,
+                                               Genode::size_t size)
+{
+	using namespace Genode;
+	using Error = Dma::Session::Import_error;
+
+	enum : size_t {
+		RAM_RESERVE  = 4*1024*1024, RAM_FIRST_STEP  = 64*1024,
+		CAPS_RESERVE = 50,          CAPS_FIRST_STEP = 2,
+	};
+
+	Env             &env = Lx_kit::env().env;
+	Dma::Connection &dma = Lx_kit::env().dma;
+
+	size_t ram_step  = RAM_FIRST_STEP;
+	size_t caps_step = CAPS_FIRST_STEP;
+
+	for (;;) {
+		Dma::Session::Import_result const result =
+			dma.call<Dma::Session::Rpc_import>(ds, (addr_t)0, size);
+
+		Error error = Error::DENIED;
+		result.with_error([&] (Error e) { error = e; });
+
+		if (!result.failed()
+		 || (error != Error::OUT_OF_RAM && error != Error::OUT_OF_CAPS))
+			return result;
+
+		Pd_session::Stats const stats = env.pd().stats();
+
+		if (error == Error::OUT_OF_RAM) {
+			if (stats.ram.avail().value < ram_step + RAM_RESERVE)
+				return result;
+
+			dma.upgrade_ram(ram_step);
+			ram_step *= 2;
+		} else {
+			if (stats.caps.avail().value < caps_step + CAPS_RESERVE)
+				return result;
+
+			dma.upgrade_caps(caps_step);
+			caps_step *= 2;
+		}
+	}
+}
 
 
 /**
@@ -141,6 +249,9 @@ struct Gpu::Worker
 	uint32_t             bo_handle  { 0 };
 	Dataspace_capability bo_cap     { };
 	Panthor::Info        info       { };
+
+	/* dataspaces registered by the session, null once it is closed */
+	Imported_vram_space *vrams { nullptr };
 
 	/*
 	 * Message of the client: the task executes it while 'busy && !done'
@@ -206,13 +317,117 @@ struct Gpu::Worker
 		            : Dataspace_capability();
 	}
 
+	/**
+	 * Op::BO_IMPORT: import the range at the platform driver, then make it
+	 * a buffer object
+	 */
+	int bo_import(Panthor::Bo_import &args)
+	{
+		using namespace Panthor;
+		using Error = Dma::Session::Import_error;
+
+		enum : uint64_t { PAGE_MASK = 0xfff, MAX_SIZE = 0xfffff000 };
+
+		if (args.pad || args.pad1)
+			return -LX_EINVAL;
+
+		if (!drm)
+			return -LX_ENODEV;
+
+		if (!args.size || (args.size & PAGE_MASK) || args.size > MAX_SIZE)
+			return -LX_EINVAL;
+
+		Imported_vram *vram_ptr = nullptr;
+
+		if (vrams)
+			vrams->apply<Imported_vram>(
+				Imported_vram_space::Id { .value = args.vram_id },
+				[&] (Imported_vram &vram) { vram_ptr = &vram; },
+				[&] { });
+
+		if (!vram_ptr)
+			return -LX_ENOENT;
+
+		Imported_vram &vram = *vram_ptr;
+
+		if (vram.import)
+			return -LX_EBUSY;
+
+		Genode::addr_t bus_addr = 0;
+		int            err      = -LX_EINVAL;
+
+		try {
+			_dma_import(vram.ds, (size_t)args.size).with_result(
+				[&] (Dma::Session::Import import) {
+					bus_addr = import.bus_addr;
+					err      = 0;
+				},
+				[&] (Error e) {
+					switch (e) {
+					case Error::DENIED:
+						{
+							static bool warned = false;
+							if (!warned)
+								warning("import of a client's dataspace denied by "
+								        "the platform driver (policy without "
+								        "dma_import: yes?)");
+							warned = true;
+						}
+						[[fallthrough]];
+					case Error::INVALID:
+						err = -LX_EINVAL; break;
+					case Error::OUT_OF_RAM:
+					case Error::OUT_OF_CAPS:
+						err = -LX_ENOMEM; break;
+					}
+				});
+		} catch (...) {
+			error("import of a client's dataspace failed");
+		}
+
+		if (err)
+			return err;
+
+		Import *import = nullptr;
+
+		try {
+			import = new (Lx_kit::env().heap)
+				Import { .bus_addr = bus_addr, .vram = &vram };
+		} catch (...) {
+			Lx_kit::env().dma.release(bus_addr);
+			return -LX_ENOMEM;
+		}
+
+		vram.import = import;
+
+		unsigned handle = 0;
+		err = lx_drm_bo_import(drm, bus_addr, (unsigned long)args.size,
+		                       import, &handle);
+		if (err) {
+			/* the session may have been closed meanwhile */
+			if (import->vram)
+				import->vram->import = nullptr;
+
+			Lx_kit::env().dma.release(bus_addr);
+			destroy(Lx_kit::env().heap, import);
+			return err;
+		}
+
+		args.handle = handle;
+		return 0;
+	}
+
 	void execute_message()
 	{
 		Panthor::Header const &header = *(Panthor::Header const *)msg;
 
 		char * const payload = msg + sizeof(Panthor::Header);
 
-		result = lx_drm_tunnel(drm, header.op, header.flags, payload);
+		if (header.op == (uint32_t)Panthor::Op::BO_IMPORT)
+			result = bo_import(*(Panthor::Bo_import *)payload);
+		else
+			result = lx_drm_tunnel(drm, header.op, header.flags, header.version,
+			                       payload);
 
 		if (canceled) {
 			lx_drm_cancel_done();
@@ -226,6 +441,23 @@ struct Gpu::Worker
 			notifier->notify();
 	}
 };
+
+
+/**
+ * The buffer object of an import is gone (lx_drm.c): its GPU mappings are
+ * removed, so the range is released, then the client's id is forgotten
+ */
+extern "C" void lx_drm_import_released(void *p)
+{
+	Gpu::Import &import = *static_cast<Gpu::Import *>(p);
+
+	Lx_kit::env().dma.release(import.bus_addr);
+
+	if (import.vram)
+		Genode::destroy(Lx_kit::env().heap, import.vram);
+
+	Genode::destroy(Lx_kit::env().heap, &import);
+}
 
 
 /**
@@ -343,6 +575,9 @@ class Gpu::Session_component : public Genode::Session_object<Gpu::Session>
 
 		Buffer_space _buffers      { };
 		unsigned     _buffer_count { 0 };
+
+		/* dataspaces of the client registered with 'import_vram' */
+		Imported_vram_space _vrams { };
 
 		Attached_ram_dataspace _info_ds { _env.ram(), _env.rm(), 4096 };
 
@@ -519,11 +754,13 @@ class Gpu::Session_component : public Genode::Session_object<Gpu::Session>
 
 			*_info_ds.local_addr<Panthor::Info>() = _worker.info;
 
+			_worker.vrams = &_vrams;
 		}
 
 		~Session_component()
 		{
 			_worker.notifier = nullptr;
+			_worker.vrams    = nullptr;
 
 			/* interrupt a wait of the task */
 			if (_worker.busy && !_worker.done) {
@@ -543,6 +780,15 @@ class Gpu::Session_component : public Genode::Session_object<Gpu::Session>
 			 */
 			_worker.orphan = true;
 			_run_worker();
+
+			/*
+			 * Buffer objects that outlive the session (blocked task,
+			 * mappings released later) release their imports themselves
+			 */
+			while (_vrams.apply_any<Imported_vram>([&] (Imported_vram &vram) {
+				if (vram.import)
+					vram.import->vram = nullptr;
+				destroy(Lx_kit::env().heap, &vram); })) { }
 
 			while (_buffers.apply_any<Exchange_buffer>([&] (Exchange_buffer &buffer) {
 				destroy(_heap, &buffer); })) { }
@@ -719,7 +965,37 @@ class Gpu::Session_component : public Genode::Session_object<Gpu::Session>
 			return Vram_capability();
 		}
 
-		void import_vram(Vram_capability, Vram_id) override { _unused("import_vram"); }
+		/**
+		 * Register a dataspace of the client for Op::BO_IMPORT
+		 *
+		 * No RPC to the capability: it is the client's and may refer to
+		 * nothing. The platform driver checks it at the import.
+		 */
+		void import_vram(Vram_capability cap, Vram_id id) override
+		{
+			Dataspace_capability const ds = reinterpret_cap_cast<Dataspace>(cap);
+
+			if (!ds.valid())
+				throw Invalid_state();
+
+			bool const used = _vrams.apply<Imported_vram>(
+				Imported_vram_space::Id { .value = id.value },
+				[] (Imported_vram &) { return true; },
+				[]                   { return false; });
+
+			if (used)
+				throw Conflicting_id();
+
+			unsigned count = 0;
+			_vrams.for_each<Imported_vram>([&] (Imported_vram &) { count++; });
+
+			if (count >= Panthor::MAX_IMPORTED_VRAMS) {
+				warning("import_vram refused: ", count, " dataspaces registered");
+				throw Invalid_state();
+			}
+
+			new (Lx_kit::env().heap) Imported_vram(_vrams, id, ds);
+		}
 };
 
 

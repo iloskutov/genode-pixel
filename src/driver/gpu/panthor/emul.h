@@ -70,11 +70,16 @@ enum emul_buffer_class {
 };
 
 struct genode_shared_dataspace *emul_buffer_alloc(unsigned long size,
-                                                  enum emul_buffer_class);
+                                                  enum emul_buffer_class,
+                                                  unsigned owner);
 
-void emul_buffer_free(struct genode_shared_dataspace *, enum emul_buffer_class);
+void emul_buffer_free(struct genode_shared_dataspace *, enum emul_buffer_class,
+                      unsigned owner);
 
 void *emul_buffer_virt_addr(struct genode_shared_dataspace *);
+
+/* offset of the buffer in its dataspace ('genode_shared_dataspace_capability') */
+unsigned long emul_buffer_offset(struct genode_shared_dataspace *);
 
 /* 1 if the class is backed by cached memory */
 int emul_buffer_cached(enum emul_buffer_class);
@@ -89,12 +94,25 @@ struct emul_shmem_buffer
 	void                           *addr;
 	struct page                    *pages;
 	enum emul_buffer_class          buffer_class;
+	unsigned                        owner;   /* client, 0: the driver */
 };
 
 /**
- * Class of the shmem files the calling task creates from now on
+ * Class and client of the shmem files the calling task creates from now on
  */
-void emul_shmem_class_for_current(enum emul_buffer_class);
+void emul_shmem_class_for_current(enum emul_buffer_class, unsigned owner);
+
+/**
+ * Client whose buffers come out of larger dataspaces of its own
+ * (shared_buffer.cc): a dataspace per object cost 6-15 ms on the Pixel 7
+ * (platform driver, core), and Mesa creates objects all the time. The
+ * buffers of owner 0 (the driver, older clients) have dataspaces of their
+ * own.
+ *
+ * \return owner for 'emul_shmem_class_for_current', 0 if none is left
+ */
+unsigned emul_buffer_pool_open(void);
+void     emul_buffer_pool_close(unsigned owner);
 
 
 /*

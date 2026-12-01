@@ -51,7 +51,8 @@ static Op const all_ops[] = {
 	Op::SYNCOBJ_FD_TO_HANDLE, Op::SYNCOBJ_WAIT, Op::SYNCOBJ_RESET,
 	Op::SYNCOBJ_SIGNAL, Op::SYNCOBJ_TIMELINE_WAIT, Op::SYNCOBJ_QUERY,
 	Op::SYNCOBJ_TRANSFER, Op::SYNCOBJ_TIMELINE_SIGNAL, Op::FD_CLOSE,
-	Op::BO_SYNC, Op::TEST_SLEEP, Op::BO_QUERY_INFO,
+	Op::BO_SYNC, Op::TEST_SLEEP, Op::BO_QUERY_INFO, Op::BO_MMAP_OFFSET,
+	Op::BO_IMPORT,
 };
 
 
@@ -84,6 +85,8 @@ static void test_sizes()
 	CHECK_EQ(sizeof(Syncobj_timeline_array),24u);
 	CHECK_EQ(sizeof(Bo_sync_op),            24u);
 	CHECK_EQ(sizeof(Bo_query_info),         16u);
+	CHECK_EQ(sizeof(Bo_mmap_offset),        16u);
+	CHECK_EQ(sizeof(Bo_import),             24u);
 	CHECK_EQ(sizeof(Info) % 8,              0u);
 	CHECK(sizeof(Info) <= 4096);
 
@@ -91,7 +94,6 @@ static void test_sizes()
 	for (Op const op : all_ops)
 		CHECK(Tunnel::payload_size(op) != Tunnel::UNKNOWN_PAYLOAD);
 
-	CHECK_EQ(Tunnel::payload_size((Op)0x106), (uint32_t)Tunnel::UNKNOWN_PAYLOAD);
 	CHECK_EQ(Tunnel::payload_size((Op)0x10e), (uint32_t)Tunnel::UNKNOWN_PAYLOAD);
 	CHECK_EQ(Tunnel::payload_size((Op)1),     (uint32_t)Tunnel::UNKNOWN_PAYLOAD);
 }
@@ -494,6 +496,40 @@ static void test_label()
 		s[Tunnel::MAX_STRING - 1] = 0;
 		CHECK(Tunnel::check(big.data(), big.size()) == Check::OK);
 	}
+}
+
+
+/*
+ * BO_IMPORT (protocol 1.3): no references, the handle comes back in the
+ * payload
+ */
+static void test_bo_import()
+{
+	CHECK_EQ((uint32_t)Op::BO_IMPORT, 0x304u);
+	CHECK_EQ(Tunnel::payload_size((Op)0x305), (uint32_t)Tunnel::UNKNOWN_PAYLOAD);
+
+	Buffer     b;
+	Message    msg(b.bytes, BUFFER_SIZE, Op::BO_IMPORT);
+	Bo_import &import = msg.payload<Bo_import>();
+
+	import.vram_id = 3;
+	import.size    = 2*1024*1024;
+	CHECK(msg.finish());
+
+	CHECK_EQ(b.header().size, sizeof(Header) + sizeof(Bo_import));
+	CHECK_EQ(b.header().version & 0xffffu, 3u);
+	CHECK(b.check() == Check::OK);
+
+	/* relocation leaves the payload alone */
+	Tunnel::relocate(b.bytes, (uint64_t)b.bytes);
+	CHECK_EQ(import.vram_id, 3u);
+	CHECK_EQ(import.size, 2ull*1024*1024);
+	Tunnel::unrelocate(b.bytes, (uint64_t)b.bytes);
+	CHECK_EQ(import.size, 2ull*1024*1024);
+
+	/* the payload must be complete */
+	b.header().size = sizeof(Header) + sizeof(Bo_import) - 4;
+	CHECK(b.check() == Check::BAD_HEADER);
 }
 
 
@@ -1016,6 +1052,7 @@ int main()
 	test_vm_bind();
 	test_group();
 	test_label();
+	test_bo_import();
 	test_syncobj();
 	test_message_overflow();
 	test_untrusted();

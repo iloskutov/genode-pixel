@@ -34,15 +34,23 @@
  * completion_sigh(sigh)    signal for the completion of a message that was
  *                          still pending when 'execute' returned
  * map_cpu(id, attrs)       'id' is the GEM HANDLE of a buffer object
- *                          (Op::BO_CREATE): returns its dataspace. This
- *                          replaces DRM_IOCTL_PANTHOR_BO_MMAP_OFFSET +
- *                          mmap. Invalid capability if the handle is
+ *                          (Op::BO_CREATE): returns the dataspace that
+ *                          holds it. This replaces the mmap of the DRM
+ *                          interface. Invalid capability if the handle is
  *                          unknown, the object was created with
- *                          BO_NO_MMAP, or a message is pending.
+ *                          BO_NO_MMAP or imported (Op::BO_IMPORT), or a
+ *                          message is pending. For a
+ *                          client of protocol 1.2, the dataspace may hold
+ *                          other objects of the session as well: the
+ *                          object starts at the offset Op::BO_MMAP_OFFSET
+ *                          returns (see "Objects in shared dataspaces").
  * unmap_cpu(id)            no effect (the client detaches the dataspace;
  *                          the object lives until Op::GEM_CLOSE and the
  *                          end of its GPU mappings)
- * map_gpu, unmap_gpu, set_tiling_gpu, export_vram, import_vram
+ * import_vram(cap, id)     registers a DATASPACE of the client for
+ *                          Op::BO_IMPORT (protocol 1.3), see "Imported
+ *                          buffer objects" below
+ * map_gpu, unmap_gpu, set_tiling_gpu, export_vram
  *                          not used, fail
  *
  * Message
@@ -96,8 +104,9 @@
  *   response is the register's value at completion; it must NOT be used
  *   for a later submit (it is older than the command stream written after
  *   it, which would let the firmware skip a flush that is needed).
- * - Not available: DRM_IOCTL_PANTHOR_BO_MMAP_OFFSET and
- *   SET_USER_MMIO_OFFSET (see above), PRIME (handle <-> fd), the dma-buf
+ * - Op::BO_MMAP_OFFSET returns the object's offset in the dataspace of
+ *   'map_cpu', not an offset for mmap.
+ * - Not available: SET_USER_MMIO_OFFSET (see above), PRIME (handle <-> fd), the dma-buf
  *   ioctls, DRM_IOCTL_VERSION and DRM_IOCTL_GET_CAP (answered by the
  *   client from 'Info').
  *
@@ -134,6 +143,57 @@
  * Compatibility: a client of protocol 1.0 does not know the flag, gets
  * uncached objects and works unchanged. A client of 1.1 at a driver of 1.0
  * sees 'bo_cached' 0.
+ *
+ * Objects in shared dataspaces (protocol 1.2)
+ * -------------------------------------------
+ *
+ * A dataspace of its own per object costs an allocation at the platform
+ * driver and core for each Op::BO_CREATE, several milliseconds, and
+ * Mesa creates objects all the time. The objects of a client that sends
+ * its requests with protocol version 1.2 or later are carved out of
+ * larger dataspaces of the session instead (per kind of memory, cached or
+ * uncached). Such a client attaches the range [offset, offset + size of
+ * the object) of the dataspace 'map_cpu' returns, with the offset of
+ * Op::BO_MMAP_OFFSET. A client of 1.1 or older gets a dataspace of its
+ * own per object, as before. The other objects of the dataspace are the
+ * session's own, or zeroed memory: a new object is zeroed (and its cache
+ * cleaned) by the driver as before.
+ *
+ * Imported buffer objects (protocol 1.3)
+ * --------------------------------------
+ *
+ * A buffer object can be made of a dataspace of the client, e.g., the
+ * buffer of a Gui session, so that the GPU renders into it directly:
+ *
+ *   import_vram(reinterpret_cap_cast<Gpu::Vram>(ds), id)
+ *                registers the dataspace under 'id' (a name space of its
+ *                own, unrelated to the ids of the exchange buffers). The
+ *                driver does not look at the dataspace yet. Throws
+ *                'Conflicting_id' if 'id' is registered, 'Invalid_state'
+ *                for an invalid capability or if MAX_IMPORTED_VRAMS ids
+ *                are registered.
+ *   Op::BO_IMPORT {vram_id, size}
+ *                the driver imports the first 'size' bytes of the
+ *                dataspace (Dma session of the platform driver, policy
+ *                'dma_import: yes') and returns the GEM handle of a
+ *                buffer object of 'size' bytes. 'size' is page-aligned and
+ *                not 0. Errors: ENOENT (id not registered), EBUSY (the
+ *                dataspace has a buffer object already), EINVAL (size, a
+ *                range beyond the dataspace, no dataspace, import refused
+ *                by the platform driver), ENOMEM (quota of the driver),
+ *                ENODEV (no GPU).
+ *
+ * The object is used like any other (VM_BIND, the handle in command
+ * streams), with these differences: 'map_cpu' refuses it (the client has
+ * the dataspace), BO_SYNC refuses it with EINVAL (the client maintains the
+ * cache of its own mapping), BO_QUERY_INFO reports BO_IS_IMPORTED.
+ * Op::GEM_CLOSE drops the handle; the memory stays imported as long as the
+ * GPU maps it, i.e., until the last VM_BIND unmap of it (or the
+ * destruction of its VM, or the end of the session). Then the driver
+ * releases the import and forgets 'id': the next BO_IMPORT of it fails
+ * with ENOENT until the dataspace is registered again.
+ *
+ * Compatibility: a driver of 1.2 or older answers BO_IMPORT with ENOSYS.
  */
 
 /*
@@ -156,7 +216,7 @@ namespace Gpu { namespace Panthor {
 	enum : uint32_t {
 		MAGIC         = 0x52485450,   /* "PTHR" */
 		VERSION_MAJOR = 1,            /* incompatible changes */
-		VERSION_MINOR = 1,            /* additions */
+		VERSION_MINOR = 3,            /* additions */
 		VERSION       = (VERSION_MAJOR << 16) | VERSION_MINOR,
 	};
 
@@ -164,6 +224,7 @@ namespace Gpu { namespace Panthor {
 		MAX_MESSAGE_SIZE         = 64u*1024,
 		MAX_EXCHANGE_BUFFER_SIZE = 1024u*1024,
 		MAX_EXCHANGE_BUFFERS     = 4,
+		MAX_IMPORTED_VRAMS       = 64,   /* ids registered with 'import_vram' */
 	};
 
 	/*
@@ -189,7 +250,7 @@ namespace Gpu { namespace Panthor {
 		VM_BIND                 = 0x103,   /* Vm_bind */
 		VM_GET_STATE            = 0x104,   /* Vm_get_state */
 		BO_CREATE               = 0x105,   /* Bo_create */
-		/* 0x106 BO_MMAP_OFFSET: 'map_cpu' */
+		BO_MMAP_OFFSET          = 0x106,   /* Bo_mmap_offset (protocol 1.2) */
 		GROUP_CREATE            = 0x107,   /* Group_create */
 		GROUP_DESTROY           = 0x108,   /* Group_destroy */
 		GROUP_SUBMIT            = 0x109,   /* Group_submit */
@@ -216,6 +277,7 @@ namespace Gpu { namespace Panthor {
 		BO_SYNC                 = 0x301,   /* Bo_sync */
 		TEST_SLEEP              = 0x302,   /* Test_sleep, driver config test_ops="yes" */
 		BO_QUERY_INFO           = 0x303,   /* Bo_query_info (protocol 1.1) */
+		BO_IMPORT               = 0x304,   /* Bo_import (protocol 1.3) */
 	};
 
 	/**
@@ -259,6 +321,7 @@ namespace Gpu { namespace Panthor {
 	struct Vm_bind;
 	struct Vm_get_state;
 	struct Bo_create;
+	struct Bo_mmap_offset;
 	struct Queue_create;
 	struct Group_create;
 	struct Group_destroy;
@@ -282,6 +345,7 @@ namespace Gpu { namespace Panthor {
 	struct Bo_sync;
 	struct Test_sleep;
 	struct Bo_query_info;
+	struct Bo_import;
 
 	class Message;
 
@@ -735,12 +799,34 @@ struct Gpu::Panthor::Test_sleep
 };
 
 
+struct Gpu::Panthor::Bo_mmap_offset /* drm_panthor_bo_mmap_offset */
+{
+	uint32_t handle;
+	uint32_t pad;      /* must be 0 */
+	uint64_t offset;   /* out: offset of the object in the dataspace of 'map_cpu' */
+};
+
+
 struct Gpu::Panthor::Bo_query_info  /* drm_panthor_bo_query_info (panthor 1.7) */
 {
 	uint32_t handle;
 	uint32_t extra_flags;    /* out: BO_IS_IMPORTED */
 	uint32_t create_flags;   /* out: BO_NO_MMAP, BO_WB_MMAP */
 	uint32_t pad;            /* must be 0 */
+};
+
+
+/*
+ * Buffer object made of a dataspace of the client (protocol 1.3), see
+ * "Imported buffer objects" at the top
+ */
+struct Gpu::Panthor::Bo_import
+{
+	uint32_t vram_id;   /* id given to 'import_vram' */
+	uint32_t pad;       /* must be 0 */
+	uint64_t size;      /* bytes from the start of the dataspace */
+	uint32_t handle;    /* out: GEM handle */
+	uint32_t pad1;      /* must be 0 */
 };
 
 

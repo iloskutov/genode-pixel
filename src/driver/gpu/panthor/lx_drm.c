@@ -7,8 +7,8 @@
  * of a session arrive as argument structures of DRM ioctls whose pointer
  * members were validated and relocated by the session (tunnel.h), and are
  * handed to 'drm_ioctl'. In addition: the file-descriptor table of a
- * session, the lookup of a buffer object's backing store, and the value of
- * the LATEST_FLUSH_ID register.
+ * session, the lookup of a buffer object's backing store, buffer objects
+ * of imported memory, and the value of the LATEST_FLUSH_ID register.
  */
 
 /*
@@ -22,6 +22,7 @@
 
 #include <linux/anon_inodes.h>
 #include <linux/delay.h>
+#include <linux/dma-buf.h>
 #include <linux/dma-resv.h>
 #include <linux/file.h>
 #include <linux/fs.h>
@@ -58,8 +59,8 @@ extern struct file_operations const *lx_drm_fops;
 
 /*
  * Argument structures of the request types that are no ioctls
- * ('Fd_close', 'Bo_sync_op', 'Bo_sync', 'Test_sleep', 'Bo_query_info' of
- * include/gpu/panthor_session.h)
+ * ('Fd_close', 'Bo_sync_op', 'Bo_sync', 'Test_sleep', 'Bo_query_info',
+ * 'Bo_import' of include/gpu/panthor_session.h)
  */
 
 struct lx_drm_fd_close
@@ -100,11 +101,22 @@ struct lx_drm_bo_query_info
 };
 
 
+struct lx_drm_bo_import
+{
+	__u32 vram_id;
+	__u32 pad;
+	__u64 size;
+	__u32 handle;
+	__u32 pad1;
+};
+
+
 struct lx_drm_private
 {
 	struct file           *file;
 	struct inode          *inode;
 	struct emul_fd_table   fds;
+	unsigned               pool;   /* objects in shared dataspaces (shared_buffer.cc) */
 };
 
 
@@ -159,6 +171,7 @@ void *lx_drm_open(void)
 	}
 
 	emul_fd_table_attach(&prv->fds);
+	prv->pool = emul_buffer_pool_open();
 
 	return prv;
 
@@ -189,6 +202,9 @@ void lx_drm_close(void *p)
 		(void)prv->file->f_op->release(prv->inode, prv->file);
 	else
 		printk("lx_drm_close: DRM file has no release function\n");
+
+	/* objects freed after this go back to the driver's quota */
+	emul_buffer_pool_close(prv->pool);
 
 	kfree(prv->file);
 	kfree(prv->inode);
@@ -343,6 +359,8 @@ unsigned lx_drm_payload_size(unsigned op)
 	case LX_DRM_BO_SYNC:                 return sizeof(struct lx_drm_bo_sync);
 	case LX_DRM_TEST_SLEEP:              return sizeof(struct lx_drm_test_sleep);
 	case LX_DRM_BO_QUERY_INFO:           return sizeof(struct lx_drm_bo_query_info);
+	case LX_DRM_BO_MMAP_OFFSET:          return sizeof(struct drm_panthor_bo_mmap_offset);
+	case LX_DRM_BO_IMPORT:               return sizeof(struct lx_drm_bo_import);
 	}
 	return ~0u;
 }
@@ -465,6 +483,7 @@ static int _bo_sync(struct lx_drm_private *prv, struct lx_drm_bo_sync *sync)
 			if (!obj)
 				return -ENOENT;
 
+			/* an imported object has no backing store here: refused */
 			buffer = _bo_buffer(obj);
 
 			if (!buffer || !bo_sync_range_valid(op->offset, op->size, obj->size))
@@ -494,7 +513,8 @@ static int _bo_sync(struct lx_drm_private *prv, struct lx_drm_bo_sync *sync)
  * backing memory here and is not passed on to the kernel driver, which
  * would refuse it.
  */
-static int _bo_create(struct lx_drm_private *prv, struct drm_panthor_bo_create *args)
+static int _bo_create(struct lx_drm_private *prv, struct drm_panthor_bo_create *args,
+                      unsigned version)
 {
 	u32 const flags  = args->flags;
 	int const cached = bo_create_cached(flags, emul_config_bo_cached());
@@ -505,13 +525,17 @@ static int _bo_create(struct lx_drm_private *prv, struct drm_panthor_bo_create *
 
 	args->flags = flags & ~(u32)BO_SYNC_FLAG_WB_MMAP;
 
-	/* the object's backing store is for a client (lx_emul.c) */
+	/*
+	 * The object's backing store is for a client (lx_emul.c), in a shared
+	 * dataspace for a client that knows BO_MMAP_OFFSET (protocol 1.2)
+	 */
 	emul_shmem_class_for_current(cached ? EMUL_BUFFER_CLIENT_CACHED
-	                                    : EMUL_BUFFER_CLIENT);
+	                                    : EMUL_BUFFER_CLIENT,
+	                             (version & 0xffff) >= 2 ? prv->pool : 0);
 
 	err = drm_ioctl(prv->file, DRM_IOCTL_PANTHOR_BO_CREATE, (unsigned long)args);
 
-	emul_shmem_class_for_current(EMUL_BUFFER_KERNEL);
+	emul_shmem_class_for_current(EMUL_BUFFER_KERNEL, 0);
 
 	args->flags = flags;
 	return err;
@@ -550,7 +574,30 @@ static int _bo_query_info(struct lx_drm_private *prv,
 }
 
 
-int lx_drm_tunnel(void *p, unsigned op, unsigned flags, void *payload)
+/*
+ * BO_MMAP_OFFSET of the protocol: the object's offset in the dataspace of
+ * 'map_cpu', refused as 'lx_drm_bo_dataspace' refuses
+ */
+static int _bo_mmap_offset(struct lx_drm_private *prv,
+                           struct drm_panthor_bo_mmap_offset *args)
+{
+	struct genode_shared_dataspace *ds;
+	unsigned long size = 0;
+
+	if (args->pad)
+		return -EINVAL;
+
+	ds = lx_drm_bo_dataspace(prv, args->handle, &size);
+	if (!ds)
+		return -EINVAL;
+
+	args->offset = emul_buffer_offset(ds);
+	return 0;
+}
+
+
+int lx_drm_tunnel(void *p, unsigned op, unsigned flags, unsigned version,
+                  void *payload)
 {
 	struct lx_drm_private *prv = p;
 	unsigned long const    arg = (unsigned long)payload;
@@ -592,6 +639,10 @@ int lx_drm_tunnel(void *p, unsigned op, unsigned flags, void *payload)
 	case LX_DRM_TEST_SLEEP:
 		return 0;
 
+	/* the session imports the memory first ('lx_drm_bo_import') */
+	case LX_DRM_BO_IMPORT:
+		return -ENOSYS;
+
 	case LX_DRM_SYNCOBJ_WAIT:
 		return _syncobj_wait(prv, payload);
 
@@ -614,7 +665,10 @@ int lx_drm_tunnel(void *p, unsigned op, unsigned flags, void *payload)
 		break;
 
 	case LX_DRM_BO_CREATE:
-		return _bo_create(prv, payload);
+		return _bo_create(prv, payload, version);
+
+	case LX_DRM_BO_MMAP_OFFSET:
+		return _bo_mmap_offset(prv, payload);
 
 	case LX_DRM_DEV_QUERY:               cmd = DRM_IOCTL_PANTHOR_DEV_QUERY;          break;
 	case LX_DRM_VM_CREATE:               cmd = DRM_IOCTL_PANTHOR_VM_CREATE;          break;
@@ -643,6 +697,162 @@ int lx_drm_tunnel(void *p, unsigned op, unsigned flags, void *payload)
 		return -ENOSYS;
 
 	return drm_ioctl(prv->file, cmd, arg);
+}
+
+
+/*
+ * Buffer objects of imported memory (Op::BO_IMPORT)
+ *
+ * The session imported a range of a client's dataspace with the Dma
+ * session of the platform driver and knows its bus address only: the
+ * memory is not the driver's, there is no 'struct page' for it. The range
+ * is wrapped as a dma-buf of this file's own making and imported the way
+ * panthor imports the dma-bufs of other drivers ('drm_gem_prime_import',
+ * 'drm_gem_shmem_prime_import_sg_table'): the result is a shmem object
+ * with the table of the range and the mark of an import, for which panthor
+ * neither allocates nor pins pages. It has no shmem file, so that
+ * 'lx_drm_bo_dataspace' and BO_SYNC find no backing store for it. The
+ * table is built here with the bus address set directly,
+ * 'dma_map_sg_attrs' of the emulation only knows the driver's own buffers.
+ *
+ * The GEM object holds the dma-buf (attachment) until it is freed, i.e.,
+ * after its handle is closed and its last GPU mapping is gone.
+ * 'drm_prime_gem_destroy' then drops the dma-buf, whose file release
+ * hands the import back to the session ('lx_drm_import_released'), which
+ * releases the range at the platform driver.
+ */
+
+struct lx_drm_import_buf
+{
+	struct dma_buf  dmabuf;
+	struct dma_resv resv;
+	unsigned long   bus_addr;
+
+	/* session's record, NULL while the object is not created */
+	void *import;
+};
+
+
+static struct sg_table *_import_map(struct dma_buf_attachment *attach,
+                                    enum dma_data_direction dir)
+{
+	struct lx_drm_import_buf *buf = attach->dmabuf->priv;
+	struct sg_table *sgt;
+
+	sgt = kzalloc(sizeof(*sgt), GFP_KERNEL);
+	if (!sgt)
+		return ERR_PTR(-ENOMEM);
+
+	if (sg_alloc_table(sgt, 1, GFP_KERNEL)) {
+		kfree(sgt);
+		return ERR_PTR(-ENOMEM);
+	}
+
+	sgt->sgl->offset         = 0;
+	sgt->sgl->length         = buf->dmabuf.size;
+	sg_dma_address(sgt->sgl) = buf->bus_addr;
+	sg_dma_len(sgt->sgl)     = buf->dmabuf.size;
+
+	return sgt;
+}
+
+
+static void _import_unmap(struct dma_buf_attachment *attach,
+                          struct sg_table *sgt, enum dma_data_direction dir)
+{
+	sg_free_table(sgt);
+	kfree(sgt);
+}
+
+
+/* no 'release': the dma-buf is not exported, its file release frees it */
+static struct dma_buf_ops const _import_dmabuf_ops = {
+	.map_dma_buf   = _import_map,
+	.unmap_dma_buf = _import_unmap,
+};
+
+
+/* called by 'fput' (lx_emul.c) when the last reference is dropped */
+static int _import_file_release(struct inode *inode, struct file *file)
+{
+	struct lx_drm_import_buf *buf = file->private_data;
+
+	WARN_ON(!list_empty(&buf->dmabuf.attachments));
+
+	dma_resv_fini(&buf->resv);
+
+	if (buf->import)
+		lx_drm_import_released(buf->import);
+
+	kfree(buf);
+	return 0;
+}
+
+
+static struct file_operations const _import_fops = {
+	.release = _import_file_release,
+};
+
+
+int lx_drm_bo_import(void *p, unsigned long bus_addr, unsigned long size,
+                     void *import, unsigned *handle)
+{
+	struct lx_drm_private    *prv = p;
+	struct lx_drm_import_buf *buf;
+	struct drm_gem_object    *obj;
+	struct file              *file;
+	int err;
+
+	if (!prv)
+		return -ENODEV;
+
+	/* one table entry: its length has 32 bits */
+	if (!size || !PAGE_ALIGNED(size) || !PAGE_ALIGNED(bus_addr)
+	 || size > UINT_MAX - PAGE_SIZE + 1)
+		return -EINVAL;
+
+	buf = kzalloc(sizeof(*buf), GFP_KERNEL);
+	if (!buf)
+		return -ENOMEM;
+
+	buf->bus_addr = bus_addr;
+
+	file = anon_inode_getfile("lx_drm_import", &_import_fops, buf, O_RDWR);
+	if (IS_ERR(file)) {
+		kfree(buf);
+		return PTR_ERR(file);
+	}
+
+	/* what 'dma_buf_export' sets up, without the dma-buf file system */
+	buf->dmabuf.priv     = buf;
+	buf->dmabuf.ops      = &_import_dmabuf_ops;
+	buf->dmabuf.size     = size;
+	buf->dmabuf.exp_name = "lx_drm_import";
+	buf->dmabuf.file     = file;
+	buf->dmabuf.resv     = &buf->resv;
+	spin_lock_init(&buf->dmabuf.name_lock);
+	init_waitqueue_head(&buf->dmabuf.poll);
+	INIT_LIST_HEAD(&buf->dmabuf.attachments);
+	dma_resv_init(&buf->resv);
+
+	/* takes a reference to the dma-buf for the object */
+	obj = drm_gem_prime_import(_drm_file(prv)->minor->dev, &buf->dmabuf);
+	if (IS_ERR(obj)) {
+		fput(file);
+		return PTR_ERR(obj);
+	}
+
+	err = drm_gem_handle_create(_drm_file(prv), obj, handle);
+
+	/* from here on, the release of the dma-buf is the session's business */
+	if (!err)
+		buf->import = import;
+
+	/* the handle holds the object, the object the dma-buf */
+	drm_gem_object_put(obj);
+	fput(file);
+
+	return err;
 }
 
 

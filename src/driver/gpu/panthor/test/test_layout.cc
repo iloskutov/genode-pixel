@@ -125,6 +125,11 @@ static void test_panthor_structs()
 	SAME_MEMBER(Bo_create, drm_panthor_bo_create, handle);
 	SAME_MEMBER(Bo_create, drm_panthor_bo_create, pad);
 
+	SAME_SIZE  (Bo_mmap_offset, drm_panthor_bo_mmap_offset);
+	SAME_MEMBER(Bo_mmap_offset, drm_panthor_bo_mmap_offset, handle);
+	SAME_MEMBER(Bo_mmap_offset, drm_panthor_bo_mmap_offset, pad);
+	SAME_MEMBER(Bo_mmap_offset, drm_panthor_bo_mmap_offset, offset);
+
 	SAME_SIZE  (Queue_create, drm_panthor_queue_create);
 	SAME_MEMBER(Queue_create, drm_panthor_queue_create, priority);
 	SAME_MEMBER(Queue_create, drm_panthor_queue_create, pad);

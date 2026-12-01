@@ -75,6 +75,8 @@ namespace Gpu { namespace Panthor { namespace Tunnel {
 		case Op::BO_SYNC:                 return sizeof(Bo_sync);
 		case Op::TEST_SLEEP:              return sizeof(Test_sleep);
 		case Op::BO_QUERY_INFO:           return sizeof(Bo_query_info);
+		case Op::BO_MMAP_OFFSET:          return sizeof(Bo_mmap_offset);
+		case Op::BO_IMPORT:               return sizeof(Bo_import);
 		}
 		return UNKNOWN_PAYLOAD;
 	}
@@ -328,6 +330,8 @@ namespace Gpu { namespace Panthor { namespace Tunnel {
 		case Op::FD_CLOSE:
 		case Op::TEST_SLEEP:
 		case Op::BO_QUERY_INFO:
+		case Op::BO_MMAP_OFFSET:
+		case Op::BO_IMPORT:
 			break;
 		}
 	}

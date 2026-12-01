@@ -104,12 +104,14 @@ static struct file_operations const _shmem_fops;
 
 static struct task_struct     *_shmem_class_task;
 static enum emul_buffer_class  _shmem_class = EMUL_BUFFER_KERNEL;
+static unsigned                _shmem_owner;
 
 
-void emul_shmem_class_for_current(enum emul_buffer_class buffer_class)
+void emul_shmem_class_for_current(enum emul_buffer_class buffer_class, unsigned owner)
 {
 	_shmem_class_task = (buffer_class == EMUL_BUFFER_KERNEL) ? NULL : current;
 	_shmem_class      = buffer_class;
+	_shmem_owner      = owner;
 }
 
 
@@ -143,8 +145,10 @@ struct file *shmem_file_setup(char const *name, loff_t size,
 
 	buffer->buffer_class = (_shmem_class_task == current) ? _shmem_class
 	                                                      : EMUL_BUFFER_KERNEL;
+	buffer->owner        = (_shmem_class_task == current) ? _shmem_owner : 0;
 
-	buffer->dataspace = emul_buffer_alloc(nrpages * PAGE_SIZE, buffer->buffer_class);
+	buffer->dataspace = emul_buffer_alloc(nrpages * PAGE_SIZE, buffer->buffer_class,
+	                                      buffer->owner);
 	if (!buffer->dataspace)
 		goto err_dataspace;
 
@@ -205,7 +209,7 @@ static void _free_shmem_file(struct file *file)
 	if (mapping) {
 		struct emul_shmem_buffer *buffer = mapping->i_private_data;
 
-		emul_buffer_free(buffer->dataspace, buffer->buffer_class);
+		emul_buffer_free(buffer->dataspace, buffer->buffer_class, buffer->owner);
 
 		kfree(buffer);
 		kfree(mapping);

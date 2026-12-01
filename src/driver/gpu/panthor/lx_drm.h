@@ -36,6 +36,7 @@ enum lx_drm_op {
 	LX_DRM_VM_BIND                 = 0x103,
 	LX_DRM_VM_GET_STATE            = 0x104,
 	LX_DRM_BO_CREATE               = 0x105,
+	LX_DRM_BO_MMAP_OFFSET          = 0x106,
 	LX_DRM_GROUP_CREATE            = 0x107,
 	LX_DRM_GROUP_DESTROY           = 0x108,
 	LX_DRM_GROUP_SUBMIT            = 0x109,
@@ -59,6 +60,7 @@ enum lx_drm_op {
 	LX_DRM_BO_SYNC                 = 0x301,
 	LX_DRM_TEST_SLEEP              = 0x302,
 	LX_DRM_BO_QUERY_INFO           = 0x303,
+	LX_DRM_BO_IMPORT               = 0x304,   /* served by the session (session.cc) */
 };
 
 /* 'Gpu::Panthor::Header::FLAG_SAMPLE_FLUSH_ID' */
@@ -87,13 +89,15 @@ unsigned lx_drm_payload_size(unsigned op);
  * Execute a request
  *
  * \param drm      session handle, NULL without DRM device
+ * \param version  protocol version of the client ('Header::version')
  * \param payload  argument structure, its pointer members are valid
  *                 addresses of memory that stays in place until the
  *                 function returns
  *
  * \return 0 or negative errno
  */
-int lx_drm_tunnel(void *drm, unsigned op, unsigned flags, void *payload);
+int lx_drm_tunnel(void *drm, unsigned op, unsigned flags, unsigned version,
+                  void *payload);
 
 /**
  * Current value of the GPU's LATEST_FLUSH_ID register
@@ -121,6 +125,28 @@ int lx_drm_info(void *drm, unsigned *major, unsigned *minor, unsigned *patch,
  */
 struct genode_shared_dataspace *lx_drm_bo_dataspace(void *drm, unsigned handle,
                                                     unsigned long *size);
+
+/**
+ * Make a range of imported memory a buffer object of the session
+ *
+ * \param bus_addr  address of the range for the GPU, page-aligned
+ * \param size      size of the range, page-aligned, below 4 GiB
+ * \param import    passed to 'lx_drm_import_released' once the object is
+ *                  gone (after its last GPU mapping), not if the function
+ *                  fails
+ * \param handle    out: GEM handle of the object
+ *
+ * \return 0 or negative errno
+ */
+int lx_drm_bo_import(void *drm, unsigned long bus_addr, unsigned long size,
+                     void *import, unsigned *handle);
+
+/**
+ * Called when the buffer object of an import is gone (session.cc)
+ *
+ * May be called by any task, also after the session was closed.
+ */
+void lx_drm_import_released(void *import);
 
 /**
  * Make a blocking request of 'task' return with -ERESTARTSYS
