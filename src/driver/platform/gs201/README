@@ -31,6 +31,12 @@ requests, the clocks
 stay as the boot loader left them. The policy, e.g. cpu_placer of
 genode-muesli, is another component.
 
+The other DVFS domains of the firmware get fixed rates from 'dvfs' nodes of
+the config, e.g. '+ dvfs | domain: mif | khz: 2028000'. Domains are 'mif'
+(memory), 'int' (internal bus), 'g3d' and 'g3dl2' (GPU and its L2), and
+'disp' (display); the firmware takes the next step of its table. A domain
+without a node stays where the boot loader left it, at its lowest step.
+
 It drives the three display SysMMUs (device 'sysmmu_dpu' of type
 "samsung,sysmmu-v8") as IOMMU of the display 'dpu', with one page table for
 all three. Translation is on while a session has the display acquired. The

@@ -67,6 +67,15 @@ struct Driver::Main
 	 */
 	Constructible<Cpufreq_driver> _cpufreq { };
 
+	/*
+	 * Fixed rates of the DVFS domains besides the CPUs, '+ dvfs | domain:
+	 * mif | khz: 2028000' (memory, 'int' bus, 'g3d' and 'g3dl2' GPU,
+	 * 'disp'). The firmware takes the next level of its table. Without,
+	 * the domains stay where the boot loader left them: all at their
+	 * lowest level.
+	 */
+	void _apply_dvfs(Node const &config);
+
 	Main(Genode::Env & env) : _env(env)
 	{
 		_config_rom.sigh(_config_handler);
@@ -94,6 +103,44 @@ void Driver::Main::_handle_config()
 		_cpufreq.construct(_env, _acpm,
 		                   _config_rom.node().attribute_value("thermal_period_ms", 250u),
 		                   _config_rom.node().attribute_value("cpufreq_stats", false));
+
+	_apply_dvfs(_config_rom.node());
+}
+
+
+void Driver::Main::_apply_dvfs(Node const &config)
+{
+	struct Domain { char const *name; unsigned id; };
+	static Domain const domains[] = {
+		{ "mif", Acpm::DVFS_MIF }, { "int", Acpm::DVFS_INT },
+		{ "g3d", Acpm::DVFS_G3D }, { "g3dl2", Acpm::DVFS_G3DL2 },
+		{ "disp", Acpm::DVFS_DISP } };
+
+	config.for_each_sub_node("dvfs", [&] (Node const &node) {
+		using Name = String<8>;
+		Name     const name = node.attribute_value("domain", Name());
+		unsigned const khz  = node.attribute_value("khz", 0u);
+
+		for (Domain const &d : domains) {
+			if (name != d.name || !khz)
+				continue;
+			if (_acpm.dvfs_rate(d.id) == khz)
+				return;
+			if (!_acpm.dvfs_request(d.id, khz)) {
+				warning("dvfs: ", name, " request not sent");
+				return;
+			}
+			/* the firmware changes voltage and PLL before the rate reads back */
+			uint32_t rate = 0;
+			for (unsigned i = 0; i < 20 && rate != khz; i++) {
+				_acpm._timer.usleep(500);
+				rate = _acpm.dvfs_rate(d.id);
+			}
+			log("dvfs: ", name, " at ", rate, " kHz (requested ", khz, ")");
+			return;
+		}
+		warning("dvfs: unknown domain '", name, "' or no 'khz'");
+	});
 }
 
 

@@ -90,9 +90,14 @@ struct Driver::Acpm : private Noncopyable
 		ACPM_DVFS_IPC_CH   = 0,
 		DVFS_FREQ_REQ      = 0,
 		DVFS_FREQ_GET      = 1,
+		DVFS_MIF           = 0,   /* memory interface */
+		DVFS_INT           = 1,   /* internal bus */
 		DVFS_CPUCL0        = 2,   /* CPUs 0-3, Cortex-A55 */
 		DVFS_CPUCL1        = 3,   /* CPUs 4-5, Cortex-A78 */
 		DVFS_CPUCL2        = 4,   /* CPUs 6-7, Cortex-X1  */
+		DVFS_G3D           = 5,   /* GPU */
+		DVFS_G3DL2         = 6,   /* L2 of the GPU */
+		DVFS_DISP          = 12,  /* display */
 
 		/*
 		 * Thermal channel ('acpm_tmu' in gs201.dtsi), request type and
