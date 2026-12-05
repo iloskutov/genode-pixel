@@ -1,0 +1,42 @@
+#
+# Persistent RAM of the Google Pixel 7
+#
+# 'test-persistent_ram' checks whether the ramoops memory of the device tree
+# (0xfd3ff000, 4 MiB) outlives a reset: it verifies the pattern the previous
+# boot wrote there and writes a new one. Boot the image twice, with a reset
+# in between (device_test's "RST", a PSCI system reset into the boot loader).
+#
+# The memory outlived the reset when the second boot logs "pattern of boot
+# 1 intact". The first boot after another OS logs "no header of a previous
+# boot".
+#
+
+assert {[have_board google_pixel7]}
+
+# no platform driver restarts the watchdog: bootstrap stops it
+set ::env(WATCHDOG) off
+
+build { core init lib/ld test/persistent_ram }
+
+create_boot_directory
+
+install_config {
+config
++ parent-provides
+  + service ROM
+  + service IO_MEM
+  + service PD
+  + service RM
+  + service CPU
+  + service LOG
+
++ default | caps: 100 | ram: 1M
+
++ start test-persistent_ram
+  + route | + any-service | + parent
+-
+}
+
+build_boot_image [build_artifacts]
+
+run_genode_until forever

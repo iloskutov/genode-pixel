@@ -303,6 +303,15 @@ Bootstrap::Platform::Board::Board()
 	info = keep_boot_dtb();
 	if (info.dtb_size)
 		reserve(early_ram_regions, info.dtb_addr, info.dtb_size);
+
+	/*
+	 * Debug memory of the device tree that outlives a reset: dss_log
+	 * (0xfd3f0000), debug_kinfo (0xfd3fe000), ramoops (0xfd3ff000, 4 MiB),
+	 * bldr_log (0xfd800000, 1 MiB, the boot loader's log), and
+	 * suspend_diag_log (0xfd90c000)
+	 */
+	reserve(early_ram_regions, 0xfd3f0000, 0x510000);
+	reserve(early_ram_regions, 0xfd90c000, 0x1000);
 }
 
 
