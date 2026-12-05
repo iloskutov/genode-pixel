@@ -43,6 +43,12 @@ all three. Translation is on while a session has the display acquired. The
 config attribute 'sysmmu_verbose' logs the register writes of the enable
 sequence.
 
+A thread of its own restarts the watchdog timer of cluster 0, which the boot
+loader leaves running, every 'watchdog_period_ms' (5000; the timeout is about
+30 s). A hang of the whole system then resets the phone. Bootstrap stops the
+watchdog only in an image built with 'WATCHDOG=off', which is for images
+without this driver.
+
 Host tests of the request planning and of the step tables:
 
 ! make -C repos/pixel/src/driver/platform/gs201/test

@@ -26,6 +26,7 @@
 #include <acpm.h>
 #include <rtc.h>
 #include <cpufreq.h>
+#include <watchdog.h>
 #include <sysmmu.h>
 #include <common.h>
 
@@ -75,6 +76,13 @@ struct Driver::Main
 	 * lowest level.
 	 */
 	void _apply_dvfs(Node const &config);
+
+	/*
+	 * Restarts the watchdog of cluster 0 (watchdog.h), config attribute
+	 * 'watchdog_period_ms' (default 5 s, the boot loader's timeout is
+	 * about 30 s)
+	 */
+	Watchdog _watchdog { _env, _config_rom.node().attribute_value("watchdog_period_ms", 5000u) };
 
 	Main(Genode::Env & env) : _env(env)
 	{
