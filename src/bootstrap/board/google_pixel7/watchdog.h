@@ -24,20 +24,36 @@ namespace Watchdog {
 		WTCON         = 0x0,
 	};
 
-	/**
-	 * Stop the watchdog timers of both clusters
-	 *
-	 * The boot loader hands over with a watchdog of about 60 s. The timer of
-	 * cluster 1 fires first: an FIQ routed to the secure world, which tries
-	 * to save a debug snapshot and hangs the system instead of resetting it.
-	 * Nothing in Genode services the timers.
+	/*
+	 * The boot loader hands over with the watchdog timers running. The timer
+	 * of cluster 1 raises an FIQ routed to the secure world, which tries to
+	 * save a debug snapshot and hangs the system instead of resetting it.
+	 * The timer of cluster 0 resets the phone (RST_STAT
+	 * "CLUSTER0_NONCPU_WDTRESET"), the boot loader then reports "APC
+	 * Watchdog Early" and keeps the ramoops memory. The platform driver
+	 * (gs201_platform) restarts it periodically.
 	 *
 	 * Called before the MMU is enabled.
+	 */
+
+	/**
+	 * Stop the timer of cluster 1, cluster 0 keeps running
+	 */
+	static inline void stop_cluster1()
+	{
+		Hw::mmio_write<Genode::uint32_t>(CLUSTER1_BASE + WTCON, 0);
+	}
+
+	/**
+	 * Stop the timers of both clusters
+	 *
+	 * Only for images without the platform driver ('WATCHDOG=off'), as
+	 * nothing restarts the timer of cluster 0 there.
 	 */
 	static inline void stop()
 	{
 		Hw::mmio_write<Genode::uint32_t>(CLUSTER0_BASE + WTCON, 0);
-		Hw::mmio_write<Genode::uint32_t>(CLUSTER1_BASE + WTCON, 0);
+		stop_cluster1();
 	}
 }
 

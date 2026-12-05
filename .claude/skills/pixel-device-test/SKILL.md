@@ -38,6 +38,13 @@ Rules:
   (Ivan, 2026-11-13). Boot images are always `fastboot boot`.
 - **The only reset is `RST` over the UART**, sent by the tool. No reboot
   component on the phone, no `REBOOT_S`, no watchdog tricks.
+- **The watchdog stays on.** Bootstrap leaves the boot loader's watchdog
+  (cluster 0) running and `gs201_platform` restarts it. An image may be
+  built with `WATCHDOG=off` (bootstrap stops it) **only if it has no
+  platform driver**; such run scripts set `set ::env(WATCHDOG) off`
+  themselves, for others pass it, e.g.
+  `WATCHDOG=off repos/pixel/tool/device_test log`. Without it, an image
+  without the platform driver resets after about 30 s.
 - **End a useless run at once with `--stop`** (the UI did not come up, a
   component is stuck, the user asks for a reset): the run then resets the
   phone, waits until it is back in fastboot, and writes its log as at the

@@ -288,7 +288,11 @@ Bootstrap::Platform::Board::Board()
 	/* boot CPU, the secondary CPUs do it at their entry */
 	pixel7_sanitize_cpu_state();
 
+#ifdef PIXEL7_WATCHDOG_OFF
 	Watchdog::stop();
+#else
+	Watchdog::stop_cluster1();
+#endif
 
 	/* PMU registers of the vendor's device tree (pmu_offset of the PHYs) */
 	release_phy_isolation(0x18063ec4, "PCIe1");   /* WiFi */

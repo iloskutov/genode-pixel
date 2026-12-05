@@ -10,6 +10,9 @@
 
 assert {[have_board google_pixel7]}
 
+# no platform driver restarts the watchdog: bootstrap stops it
+set ::env(WATCHDOG) off
+
 build {
 	core init lib/ld
 	test/io_mem_wc
