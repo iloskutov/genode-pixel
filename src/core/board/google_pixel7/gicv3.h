@@ -50,8 +50,9 @@ class Board::Local_interrupt_controller : public Hw::Local_interrupt_controller
 
 		struct Virtual_context
 		{
-			uint64_t lr    { 0 };
-			uint32_t apr   { 0 };
+			uint64_t lr       { 0 };
+			uint64_t lr_timer { 0 }; /* the kernel's, for the virtual timer */
+			uint32_t apr      { 0 };
 			uint32_t vmcr  { 0x4c0000 };
 			uint32_t misr  { 0 };
 			uint32_t eisr  { 0 };
@@ -66,6 +67,27 @@ class Board::Local_interrupt_controller : public Hw::Local_interrupt_controller
 			c.elrsr = 0xffffffff;
 			c.misr  = 0;
 			c.eisr  = 0;
+			return true;
+		}
+
+		/*
+		 * The virtual timer's interrupt goes into a list register of its
+		 * own, by the kernel instead of the VMM: the guest's end of it is a
+		 * maintenance interrupt for the kernel only, not an exit to the VMM
+		 */
+		void insert_timer_irq(Virtual_context &c, unsigned irq)
+		{
+			if (c.lr_timer) return;
+
+			c.lr_timer = irq | 1ULL << 41 | 1ULL << 60 | 1ULL << 62;
+		}
+
+		bool ack_timer_irq(Virtual_context &c)
+		{
+			if (!(c.eisr & 2)) return false;
+
+			c.lr_timer = 0;
+			c.eisr    &= ~2u;
 			return true;
 		}
 
