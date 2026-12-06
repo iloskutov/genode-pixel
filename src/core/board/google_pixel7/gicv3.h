@@ -52,6 +52,7 @@ class Board::Local_interrupt_controller : public Hw::Local_interrupt_controller
 		{
 			uint64_t lr       { 0 };
 			uint64_t lr_timer { 0 }; /* the kernel's, for the virtual timer */
+			uint64_t lr_sgi[2] { 0, 0 }; /* the kernel's, for SGIs */
 			uint32_t apr      { 0 };
 			uint32_t vmcr  { 0x4c0000 };
 			uint32_t misr  { 0 };
