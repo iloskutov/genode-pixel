@@ -31,6 +31,16 @@ requests, the clocks
 stay as the boot loader left them. The policy, e.g. cpu_placer of
 genode-muesli, is another component.
 
+With the config attribute 'power', it reads the power meters (ODPM) of
+both PMICs, which the same firmware reaches, every 'power_period_ms'
+(10000) and publishes the report 'power': 'ms', the length of the last
+period, and per rail 'name' and 'subsys' (as in the device tree of the
+phone), 'uw', its average power over that period in uW, and 'uw_s', its
+energy since the start in uW*s. The 24 rails are those that Android
+measures: the CPU clusters, memory, buses, GPU, display, modem, WLAN and
+more. The meters are configured and the energy computed as the vendor's
+drivers/iio/power/odpm-whi.c does it (include/odpm/meter.h).
+
 The other DVFS domains of the firmware get fixed rates from 'dvfs' nodes of
 the config, e.g. '+ dvfs | domain: mif | khz: 2028000'. Domains are 'mif'
 (memory), 'int' (internal bus), 'g3d' and 'g3dl2' (GPU and its L2), and
@@ -49,6 +59,7 @@ loader leaves running, every 'watchdog_period_ms' (5000; the timeout is about
 watchdog only in an image built with 'WATCHDOG=off', which is for images
 without this driver.
 
-Host tests of the request planning and of the step tables:
+Host tests of the request planning, the step tables, and the arithmetic
+of the power meters:
 
 ! make -C repos/pixel/src/driver/platform/gs201/test

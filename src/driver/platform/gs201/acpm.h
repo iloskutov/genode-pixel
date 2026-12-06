@@ -380,14 +380,17 @@ struct Driver::Acpm : private Noncopyable
 	/**
 	 * Read up to 'ACPM_BULK_MAX' consecutive registers of a PMIC block
 	 */
-	bool _pmic_bulk_read(uint8_t type, uint8_t reg, unsigned count, uint8_t *buf)
+	bool _pmic_bulk_read(uint8_t type, uint8_t reg, unsigned count, uint8_t *buf,
+	                     uint8_t channel = PMIC_CHANNEL)
 	{
 		if (count > ACPM_BULK_MAX)
 			return false;
 
 		uint32_t cmd[ACPM_CMD_WORDS] = { 0 };
 
-		cmd[0] = ((uint32_t)reg) | ((uint32_t)type << PMIC_TYPE_SHIFT);
+		cmd[0] = ((uint32_t)reg)
+		       | ((uint32_t)type << PMIC_TYPE_SHIFT)
+		       | ((uint32_t)(channel & PMIC_CHANNEL_MASK) << PMIC_CHANNEL_SHIFT);
 		cmd[1] = (uint32_t)ACPM_FUNC_BULK_READ | (count << ACPM_BULK_COUNT_SHIFT);
 
 		if (!_send(_pmic_ch, cmd))

@@ -26,6 +26,7 @@
 #include <acpm.h>
 #include <rtc.h>
 #include <cpufreq.h>
+#include <power_meter.h>
 #include <watchdog.h>
 #include <sysmmu.h>
 #include <common.h>
@@ -69,6 +70,13 @@ struct Driver::Main
 	Constructible<Cpufreq_driver> _cpufreq { };
 
 	/*
+	 * Energy and power of the rails, from the meters of both PMICs, as
+	 * report 'power' every 'power_period_ms', with the config attribute
+	 * 'power'
+	 */
+	Constructible<Power_meter> _power { };
+
+	/*
 	 * Fixed rates of the DVFS domains besides the CPUs, '+ dvfs | domain:
 	 * mif | khz: 2028000' (memory, 'int' bus, 'g3d' and 'g3dl2' GPU,
 	 * 'disp'). The firmware takes the next level of its table. Without,
@@ -106,6 +114,10 @@ void Driver::Main::_handle_config()
 
 	if (_config_rom.node().attribute_value("rtc", false) && !_rtc.constructed())
 		_rtc.construct(_env, _acpm);
+
+	if (_config_rom.node().attribute_value("power", false) && !_power.constructed())
+		_power.construct(_env, _acpm,
+		                 _config_rom.node().attribute_value("power_period_ms", 10000u));
 
 	if (_config_rom.node().attribute_value("cpufreq", false) && !_cpufreq.constructed())
 		_cpufreq.construct(_env, _acpm,
