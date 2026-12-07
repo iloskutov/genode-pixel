@@ -165,7 +165,7 @@ config
   + provides | + service Timer
   + route | + any-service | + parent
 
-+ start platform | caps: 200 | ram: 2M | managing_system: yes
++ start platform | caps: 200 | ram: 4M | managing_system: yes
   + binary gs201_platform
   + provides
     + service Platform
@@ -173,10 +173,10 @@ config
   + config
     + policy | label_prefix: gs201_pio | info: yes
       + device gpio_far_alive
-    + policy | label_prefix: exynos_fb | info: yes
+    + policy | label_prefix: exynos_fb | info: yes | dma_import: yes
       + device dpu
       + device dsim0
-    + policy | label_prefix: panthor_gpu | info: yes
+    + policy | label_prefix: panthor_gpu | info: yes | dma_import: yes
       + device gpu
   + route
     + service Timer | + child timer
@@ -208,7 +208,7 @@ config
     + service Timer | + child timer
     + any-service   | + parent
 
-+ start exynos_fb | caps: 500 | ram: 96M
++ start exynos_fb | caps: 500 | ram: 128M
   + config | display: on
   + route
     + service ROM | label: dtb | + parent | label: exynos_fb-google_pixel7.dtb
