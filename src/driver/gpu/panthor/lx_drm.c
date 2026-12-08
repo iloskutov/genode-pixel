@@ -38,6 +38,7 @@
 #include <drm/drm_gem.h>
 #include <drm/drm_ioctl.h>
 #include <drm/drm_prime.h>
+#include <drm/drm_syncobj.h>
 #include <uapi/drm/drm.h>
 #include <uapi/drm/panthor_drm.h>
 
@@ -444,6 +445,100 @@ static void _sample_flush_id(struct lx_drm_private *prv,
 
 
 /*
+ * Busy time of the GPU, for the policy of its clock ('lx_gpu_load'): the
+ * time with at least one job in flight, from a successful GROUP_SUBMIT to
+ * the signal of the fence that the submit's signal operation carries.
+ *
+ * panthor's own accounting (panthor_devfreq_record_busy/idle) takes the
+ * GPU as idle at the scheduler tick right after a submit, before the
+ * firmware has taken up the job, and measured below 3 % while glmark2 ran
+ * GPU-bound. Everything here runs in the one thread of the driver.
+ */
+struct lx_gpu_job { struct dma_fence_cb cb; };
+
+static unsigned           _jobs_in_flight;
+static ktime_t            _busy_since;
+static unsigned long long _busy_ns;
+
+
+static void _gpu_job_done(struct dma_fence *fence, struct dma_fence_cb *cb)
+{
+	kfree(container_of(cb, struct lx_gpu_job, cb));
+
+	if (_jobs_in_flight && --_jobs_in_flight == 0)
+		_busy_ns += ktime_to_ns(ktime_sub(ktime_get(), _busy_since));
+}
+
+
+static void _track_submit(struct lx_drm_private *prv,
+                          struct drm_panthor_group_submit const *submit)
+{
+	struct drm_panthor_obj_array const *array = &submit->queue_submits;
+	u32 i, j;
+
+	/* the session checked the strides of both arrays (tunnel.h) */
+	for (i = 0; i < array->count; i++) {
+		struct drm_panthor_queue_submit const *qsubmit =
+			(void *)(unsigned long)(array->array + (u64)i*array->stride);
+
+		for (j = 0; j < qsubmit->syncs.count; j++) {
+			struct drm_panthor_sync_op const *op = (void *)(unsigned long)
+				(qsubmit->syncs.array + (u64)j*qsubmit->syncs.stride);
+
+			bool const timeline = (op->flags & DRM_PANTHOR_SYNC_OP_HANDLE_TYPE_MASK)
+			                   == DRM_PANTHOR_SYNC_OP_HANDLE_TYPE_TIMELINE_SYNCOBJ;
+			struct dma_fence  *fence = NULL;
+			struct lx_gpu_job *job;
+
+			if (!(op->flags & DRM_PANTHOR_SYNC_OP_SIGNAL))
+				continue;
+
+			if (drm_syncobj_find_fence(_drm_file(prv), op->handle,
+			                           timeline ? op->timeline_value : 0,
+			                           0, &fence))
+				continue;
+
+			job = kmalloc(sizeof(*job), GFP_KERNEL);
+			if (!job) {
+				dma_fence_put(fence);
+				return;
+			}
+
+			if (_jobs_in_flight++ == 0)
+				_busy_since = ktime_get();
+
+			/* a fence that is signalled already ends the job at once */
+			if (dma_fence_add_callback(fence, &job->cb, _gpu_job_done))
+				_gpu_job_done(fence, &job->cb);
+
+			dma_fence_put(fence);
+			break;  /* one fence per queue submit */
+		}
+	}
+}
+
+
+int lx_gpu_load(unsigned long long *busy_ns, unsigned long long *total_ns)
+{
+	static ktime_t last;
+
+	ktime_t const now = ktime_get();
+	unsigned long long busy = _busy_ns;
+
+	if (_jobs_in_flight) {
+		busy += ktime_to_ns(ktime_sub(now, _busy_since));
+		_busy_since = now;
+	}
+	_busy_ns = 0;
+
+	*busy_ns  = busy;
+	*total_ns = last ? ktime_to_ns(ktime_sub(now, last)) : 0;
+	last = now;
+	return 0;
+}
+
+
+/*
  * Cache maintenance for ranges of buffer objects (panthor 1.7's BO_SYNC,
  * which the kernel driver of this port does not have)
  *
@@ -659,10 +754,17 @@ int lx_drm_tunnel(void *p, unsigned op, unsigned flags, unsigned version,
 		return _bo_query_info(prv, payload);
 
 	case LX_DRM_GROUP_SUBMIT:
-		if (flags & LX_DRM_FLAG_SAMPLE_FLUSH_ID)
-			_sample_flush_id(prv, payload);
-		cmd = DRM_IOCTL_PANTHOR_GROUP_SUBMIT;
-		break;
+		{
+			int err;
+
+			if (flags & LX_DRM_FLAG_SAMPLE_FLUSH_ID)
+				_sample_flush_id(prv, payload);
+
+			err = drm_ioctl(prv->file, DRM_IOCTL_PANTHOR_GROUP_SUBMIT, arg);
+			if (!err)
+				_track_submit(prv, payload);
+			return err;
+		}
 
 	case LX_DRM_BO_CREATE:
 		return _bo_create(prv, payload, version);

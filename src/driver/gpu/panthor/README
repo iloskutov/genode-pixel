@@ -10,19 +10,26 @@ messages through 'Gpu::Session::execute'. The protocol is described in
 'include/gpu/panthor_session.h'.
 
 The GPU needs its CSF firmware as ROM 'mali_csffw.bin', from linux-firmware's
-'arm/mali/arch10.8', which the port 'mali_firmware' downloads. The GPU's clocks
-stay as the boot loader left them, the driver does not scale them. The device
+'arm/mali/arch10.8', which the port 'mali_firmware' downloads. The driver does
+not set the GPU's clocks, the platform driver does. The device
 tree of the driver is written by hand and built with it.
+
+The driver tracks the GPU's busy time: the time with a job in flight, from
+its submit to the signal of its fence. With 'load_period_ms', it reports the
+busy share of each period as report
+'gpu_load' ('permille', 'period_ms'), not while the GPU stays idle: the
+policy of the GPU's clocks reads it.
 
 Config, with the defaults:
 
-! config | dtb: panthor-google_pixel7.dtb | bo_cached: yes | test_ops: no
+! config | dtb: panthor-google_pixel7.dtb | bo_cached: yes | test_ops: no | load_period_ms: 0
 
 :bo_cached: offer cached buffer objects to the clients.
 :test_ops:  serve the request type TEST_SLEEP.
+:load_period_ms: period of the report 'gpu_load', 0 for none.
 
 Sessions and ROMs: Platform and Dma (device 'gpu'), Timer, the ROMs named by
-'dtb' and 'mali_csffw.bin'.
+'dtb' and 'mali_csffw.bin', with 'load_period_ms' a Report session.
 
 The validation and the relocation of the messages have host tests, which also
 compare the protocol's structures to the headers of the 'linux' port:

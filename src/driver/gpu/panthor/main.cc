@@ -26,6 +26,8 @@
 #include <base/component.h>
 #include <base/env.h>
 #include <base/log.h>
+#include <os/reporter.h>
+#include <timer_session/connection.h>
 
 /* lx emul/kit includes */
 #include <lx_emul/init.h>
@@ -71,6 +73,23 @@ struct Driver::Main
 	Signal_handler<Main> _signal_handler {
 		_env.ep(), *this, &Main::_handle_signal };
 
+	/*
+	 * The GPU's busy share as report 'gpu_load' every 'load_period_ms' (0:
+	 * none), not while the GPU stays idle
+	 */
+	unsigned const _load_period_ms =
+		_config_rom.node().attribute_value("load_period_ms", 0u);
+
+	Constructible<Timer::Connection>  _load_timer    { };
+	Constructible<Expanding_reporter> _load_reporter { };
+
+	unsigned _last_permille = ~0u;
+
+	Signal_handler<Main> _load_handler {
+		_env.ep(), *this, &Main::_handle_load };
+
+	void _handle_load();
+
 	void _handle_signal()
 	{
 		Lx_kit::env().scheduler.execute();
@@ -99,6 +118,35 @@ Driver::Main::Main(Env &env) : _env(env)
 	Gpu::prepare();
 
 	lx_emul_start_kernel(_dtb_rom.local_addr<void>());
+
+	if (_load_period_ms) {
+		_load_reporter.construct(_env, "gpu_load", "gpu_load");
+		_load_timer.construct(_env);
+		_load_timer->sigh(_load_handler);
+		_load_timer->trigger_periodic(_load_period_ms*1000);
+	}
+}
+
+
+extern "C" int lx_gpu_load(unsigned long long *busy_ns, unsigned long long *total_ns);
+
+
+void Driver::Main::_handle_load()
+{
+	unsigned long long busy = 0, total = 0;
+	if (lx_gpu_load(&busy, &total) || !total)
+		return;
+
+	unsigned const permille = unsigned(busy*1000/total);
+
+	/* idle stays idle: no report, no wakeup of the reader */
+	if (permille == 0 && _last_permille == 0)
+		return;
+
+	_last_permille = permille;
+	_load_reporter->generate([&] (Generator &g) {
+		g.attribute("permille",  permille);
+		g.attribute("period_ms", _load_period_ms); });
 }
 
 
