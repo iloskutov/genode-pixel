@@ -10,6 +10,12 @@
  * report "cpufreq". The report also carries the temperature of each
  * cluster's thermal zone (thermal/samsung/exynos_acpm_tmu.c), read
  * periodically.
+ *
+ * The other DVFS domains with a policy, memory ('mif'), internal bus
+ * ('int') and GPU ('g3d', 'g3dl2'), take rates from 'dvfs' nodes of the
+ * same ROM, never below the 'min_khz' of the domain's 'dvfs' node in the
+ * config: a floor that keeps the display's scan-out safe whatever the
+ * policy asks.
  */
 
 /*
@@ -45,6 +51,29 @@ struct Driver::Cpufreq_driver : private Noncopyable
 	};
 
 	Cpufreq::Cluster _clusters[Cpufreq::MAX_CLUSTERS] { };
+
+	struct Domain
+	{
+		char const      *name;
+		Cpufreq::Cluster dvfs;
+		unsigned         floor_khz;
+	};
+
+	/*
+	 * Limits of the exynos-devfreq domains and of the GPU's table (LOS),
+	 * consumers before what they depend on: a request lowers the domains
+	 * in this order and raises them in the reverse one, so that the
+	 * GPU's shaders never run faster than its L2, memory and bus were
+	 * set for. Raising the shaders first broke running GPU jobs (CSG
+	 * update timeouts, a bus fault, 2026-12-08).
+	 */
+	Domain _domains[4] {
+		{ "g3d",   { .id = Acpm::DVFS_G3D,   .min_khz = 202000, .max_khz =  848000 }, 0 },
+		{ "g3dl2", { .id = Acpm::DVFS_G3DL2, .min_khz = 302000, .max_khz =  996000 }, 0 },
+		{ "int",   { .id = Acpm::DVFS_INT,   .min_khz = 100000, .max_khz =  533000 }, 0 },
+		{ "mif",   { .id = Acpm::DVFS_MIF,   .min_khz = 421000, .max_khz = 3172000 }, 0 } };
+
+	enum { NUM_DOMAINS = sizeof(_domains)/sizeof(_domains[0]) };
 
 	/* temperature of each cluster's thermal zone, as last read */
 	struct Temperature { bool known = false; unsigned celsius = 0; };
@@ -139,6 +168,19 @@ struct Driver::Cpufreq_driver : private Noncopyable
 							g.attribute("khz", c.steps.khz[i]); });
 				});
 
+			for (Domain const &d : _domains)
+				g.node("dvfs", [&] {
+					g.attribute("domain",    d.name);
+					g.attribute("id",        d.dvfs.id);
+					g.attribute("khz",       d.dvfs.khz);
+					g.attribute("min_khz",   d.dvfs.min_khz);
+					g.attribute("max_khz",   d.dvfs.max_khz);
+					g.attribute("floor_khz", d.floor_khz);
+					for (unsigned i = 0; i < d.dvfs.steps.count; i++)
+						g.node("step", [&] {
+							g.attribute("khz", d.dvfs.steps.khz[i]); });
+				});
+
 			for (unsigned cpu = 0; cpu < NUM_CPUS; cpu++)
 				g.node("cpu", [&] {
 					Cpufreq::Cluster const &c = _clusters[_cluster_of_cpu(cpu)];
@@ -159,7 +201,15 @@ struct Driver::Cpufreq_driver : private Noncopyable
 		c.id      = id;
 		c.min_khz = min;
 		c.max_khz = max;
-		c.khz     = _acpm.dvfs_rate(id);
+
+		_init_domain(c);
+	}
+
+	void _init_domain(Cpufreq::Cluster &c)
+	{
+		unsigned const id = c.id;
+
+		c.khz = _acpm.dvfs_rate(id);
 
 		_read_steps(c);
 
@@ -180,8 +230,11 @@ struct Driver::Cpufreq_driver : private Noncopyable
 	 */
 	unsigned set(unsigned index, unsigned khz)
 	{
-		Cpufreq::Cluster const &cluster = _clusters[index];
+		return _set(_clusters[index], khz);
+	}
 
+	unsigned _set(Cpufreq::Cluster const &cluster, unsigned khz)
+	{
 		if (!_acpm.dvfs_request(cluster.id, khz)) {
 			warning("cpufreq: domain ", cluster.id, " request of ", khz,
 			        " kHz not sent, queue full");
@@ -232,6 +285,9 @@ struct Driver::Cpufreq_driver : private Noncopyable
 			for (Cpufreq::Cluster &cluster : _clusters)
 				if (uint32_t const rate = _acpm.dvfs_rate(cluster.id))
 					cluster.khz = rate;
+			for (Domain &d : _domains)
+				if (uint32_t const rate = _acpm.dvfs_rate(d.dvfs.id))
+					d.dvfs.khz = rate;
 			_resync = false;
 		}
 
@@ -250,7 +306,81 @@ struct Driver::Cpufreq_driver : private Noncopyable
 		if (!Cpufreq::apply_plan(plan, _clusters, *this))
 			_resync = true;
 
-		if (plan.count)
+		/* the request's rates, 0: none */
+		unsigned khz[NUM_DOMAINS] { };
+
+		_request.node().for_each_sub_node("dvfs", [&] (Node const &node) {
+			using Name = String<8>;
+			Name const name = node.attribute_value("domain", Name());
+			for (unsigned i = 0; i < NUM_DOMAINS; i++)
+				if (name == _domains[i].name)
+					khz[i] = node.attribute_value("khz", 0U);
+		});
+
+		bool domain_changed = false;
+
+		/* down in the order of '_domains', up in the reverse */
+		for (unsigned i = 0; i < NUM_DOMAINS; i++)
+			if (khz[i] && _target(_domains[i], khz[i]) < _domains[i].dvfs.khz)
+				domain_changed |= _set_domain(_domains[i], khz[i]);
+
+		for (unsigned i = NUM_DOMAINS; i > 0; i--)
+			if (khz[i - 1] && _target(_domains[i - 1], khz[i - 1]) > _domains[i - 1].dvfs.khz)
+				domain_changed |= _set_domain(_domains[i - 1], khz[i - 1]);
+
+		if (plan.count || domain_changed)
+			_report();
+	}
+
+	/**
+	 * Set a domain to its lowest step at or above 'khz' and its floor
+	 *
+	 * \return true if the rate changed
+	 */
+	static unsigned _target(Domain const &d, unsigned khz)
+	{
+		return d.dvfs.steps.at_least(khz > d.floor_khz ? khz : d.floor_khz);
+	}
+
+	bool _set_domain(Domain &d, unsigned khz)
+	{
+		if (!d.dvfs.steps.valid())
+			return false;
+
+		unsigned const step = _target(d, khz);
+		if (step == d.dvfs.khz)
+			return false;
+
+		unsigned const rate = _set(d.dvfs, step);
+		if (!rate) {
+			_resync = true;
+			return false;
+		}
+		d.dvfs.khz = rate;
+		return true;
+	}
+
+	/**
+	 * Floors from the 'min_khz' of the config's 'dvfs' nodes, a domain
+	 * below its floor is raised at once
+	 */
+	void floors(Node const &config)
+	{
+		bool changed = false;
+
+		/* raised only, in the reverse order of '_domains' */
+		for (unsigned i = NUM_DOMAINS; i > 0; i--) {
+			Domain &d = _domains[i - 1];
+			d.floor_khz = 0;
+			config.for_each_sub_node("dvfs", [&] (Node const &node) {
+				using Name = String<8>;
+				if (node.attribute_value("domain", Name()) == d.name)
+					d.floor_khz = node.attribute_value("min_khz", 0U);
+			});
+			if (d.dvfs.khz < d.floor_khz)
+				changed |= _set_domain(d, d.floor_khz);
+		}
+		if (changed)
 			_report();
 	}
 
@@ -315,6 +445,9 @@ struct Driver::Cpufreq_driver : private Noncopyable
 		_init(0, Acpm::DVFS_CPUCL0, 300000, 1803000);
 		_init(1, Acpm::DVFS_CPUCL1, 400000, 2348000);
 		_init(2, Acpm::DVFS_CPUCL2, 500000, 2850000);
+
+		for (Domain &d : _domains)
+			_init_domain(d.dvfs);
 
 		_read_temperatures();
 

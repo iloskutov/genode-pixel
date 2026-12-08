@@ -47,6 +47,15 @@ the config, e.g. '+ dvfs | domain: mif | khz: 2028000'. Domains are 'mif'
 'disp' (display); the firmware takes the next step of its table. A domain
 without a node stays where the boot loader left it, at its lowest step.
 
+With 'cpufreq', 'mif', 'int', 'g3d' and 'g3dl2' take their rates from
+'dvfs' nodes of ROM 'cpufreq_request' instead, e.g. '+ dvfs | domain: g3d |
+khz: 400000', never below the 'min_khz' of the domain's 'dvfs' node in the
+config: a floor that keeps the display's scan-out safe whatever the policy
+asks. A request lowers the GPU, its L2, the bus and memory in this order
+and raises them in the reverse one: the shaders never run faster than
+what they depend on was set for. The report 'cpufreq' has a 'dvfs' node per domain with its rate,
+limits, floor and steps.
+
 It drives the three display SysMMUs (device 'sysmmu_dpu' of type
 "samsung,sysmmu-v8") as IOMMU of the display 'dpu', with one page table for
 all three. Translation is on while a session has the display acquired. The

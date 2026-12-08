@@ -81,7 +81,8 @@ struct Driver::Main
 	 * mif | khz: 2028000' (memory, 'int' bus, 'g3d' and 'g3dl2' GPU,
 	 * 'disp'). The firmware takes the next level of its table. Without,
 	 * the domains stay where the boot loader left them: all at their
-	 * lowest level.
+	 * lowest level. With 'cpufreq', the requests set 'mif', 'int', 'g3d'
+	 * and 'g3dl2', and 'min_khz' of their nodes is a floor.
 	 */
 	void _apply_dvfs(Node const &config);
 
@@ -125,6 +126,9 @@ void Driver::Main::_handle_config()
 		                   _config_rom.node().attribute_value("cpufreq_stats", false));
 
 	_apply_dvfs(_config_rom.node());
+
+	if (_cpufreq.constructed())
+		_cpufreq->floors(_config_rom.node());
 }
 
 
@@ -142,7 +146,11 @@ void Driver::Main::_apply_dvfs(Node const &config)
 		unsigned const khz  = node.attribute_value("khz", 0u);
 
 		for (Domain const &d : domains) {
-			if (name != d.name || !khz)
+			if (name != d.name)
+				continue;
+			if (_cpufreq.constructed() && d.id != Acpm::DVFS_DISP)
+				return;
+			if (!khz)
 				continue;
 			if (_acpm.dvfs_rate(d.id) == khz)
 				return;
