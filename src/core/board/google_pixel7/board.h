@@ -32,6 +32,12 @@
 #include <kernel/irq.h>
 #include <spec/arm_v8/cpu.h>
 
+/*
+ * The Cortex-A78 and X1 cores need the repeated broadcast TLB invalidation
+ * (Linux: "Broken broadcast TLBI completion"), all CPUs issue it
+ */
+#define BOARD_REPEAT_TLBI 1
+
 namespace Board {
 
 	using namespace Hw::Google_pixel7_board;

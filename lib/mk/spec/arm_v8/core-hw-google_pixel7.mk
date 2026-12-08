@@ -14,6 +14,9 @@ SRC_CC += spec/arm/virtualization/vm_session_component.cc
 #add assembly sources
 SRC_S += spec/arm_v8/hypervisor.s
 
+# speculative AT erratum of the Cortex-A55 (#1530923), see hypervisor.s
+spec/arm_v8/hypervisor.o: CC_C_OPT += -Wa,--defsym,BOARD_SPECULATIVE_AT=1
+
 #
 # Serial reset monitor: with 'REBOOT=serial', the line "RST" received at the
 # kernel's UART reboots the phone into its boot loader, e.g.,
