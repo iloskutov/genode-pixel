@@ -40,6 +40,9 @@ namespace Board {
 	void poll_serial_reset();
 };
 
+/* the kernel lock's report of a too long wait polls it too */
+#define BOARD_POLL_SERIAL_RESET 1
+
 
 class Board::Local_interrupt_controller : public Hw::Local_interrupt_controller
 {
