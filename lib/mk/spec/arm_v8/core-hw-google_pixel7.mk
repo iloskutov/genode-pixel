@@ -2,6 +2,7 @@ REQUIRES = hw
 
 REP_INC_DIR += src/core/board/google_pixel7
 REP_INC_DIR += src/core/spec/arm/virtualization
+REP_INC_DIR += src/core/spec/arm_v8/virtualization
 
 # add C++ sources
 SRC_CC += kernel/vcpu_thread_on.cc
