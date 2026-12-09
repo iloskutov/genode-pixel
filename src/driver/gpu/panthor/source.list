@@ -16,6 +16,8 @@ drivers/base/dd.c
 drivers/base/devres.c
 drivers/base/driver.c
 drivers/base/platform.c
+drivers/base/power/generic_ops.c
+drivers/base/power/runtime.c
 drivers/base/property.c
 drivers/dma-buf/dma-buf.c
 drivers/dma-buf/dma-fence-array.c

@@ -27,6 +27,9 @@ SRC_C   += dummies.c
 SRC_C   += $(notdir $(wildcard $(PRG_DIR)/generated_dummies.c))
 
 vpath %.c  $(PRG_DIR)
+
+# the workqueue of runtime PM, created by kernel/power/main.c in Linux
+CC_OPT_drivers/base/power/runtime += -Dpm_wq=system_unbound_wq
 vpath %.cc $(PRG_DIR)
 
 #

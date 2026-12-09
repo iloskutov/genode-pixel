@@ -28,11 +28,10 @@ LX_ENABLE += DRM DRM_PANTHOR
 LX_ENABLE += FW_LOADER
 
 #
-# No runtime PM: the emulation's pm_runtime functions do not call the
-# driver's callbacks. Without CONFIG_PM panthor resumes the device once in
-# its probe function and never suspends it.
+# Runtime PM: Linux's own drivers/base/power/runtime.c, not the emulation's
+# empty one, so that panthor powers the GPU down when it is idle
 #
-LX_DISABLE += PM
+LX_ENABLE += PM
 
 # disable cpu frequency scaling
 LX_DISABLE += SCHED_MC CPU_FREQ

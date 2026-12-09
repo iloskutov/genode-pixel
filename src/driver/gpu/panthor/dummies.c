@@ -575,3 +575,33 @@ void * __init __memblock_alloc_or_panic(phys_addr_t size, phys_addr_t align,
 	memset(addr, 0, size);
 	return addr;
 }
+
+
+/*
+ * Runtime PM (drivers/base/power/runtime.c) without the rest of the PM
+ * core: no sysfs files, no PM domains, no QoS constraints, no wake IRQs
+ */
+
+#include <linux/pm_domain.h>
+#include <linux/pm_qos.h>
+#include <linux/pm_wakeirq.h>
+#include <../drivers/base/power/power.h>
+
+int dpm_sysfs_add(struct device *dev) { return 0; }
+
+void dpm_sysfs_remove(struct device *dev) { }
+
+int dev_pm_domain_attach(struct device *dev, u32 flags) { return 0; }
+
+void dev_pm_domain_detach(struct device *dev, bool power_off) { }
+
+s32 __dev_pm_qos_resume_latency(struct device *dev)
+{
+	return PM_QOS_RESUME_LATENCY_NO_CONSTRAINT;
+}
+
+void dev_pm_enable_wake_irq_check(struct device *dev, bool can_change_status) { }
+
+void dev_pm_disable_wake_irq_check(struct device *dev, bool cond_disable) { }
+
+void dev_pm_enable_wake_irq_complete(struct device *dev) { }

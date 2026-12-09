@@ -14,6 +14,10 @@ The GPU needs its CSF firmware as ROM 'mali_csffw.bin', from linux-firmware's
 not set the GPU's clocks, the platform driver does. The device
 tree of the driver is written by hand and built with it.
 
+The GPU powers down 50 ms after its last job (panthor's runtime PM, with
+Linux's drivers/base/power/runtime.c): the firmware halts, the L2 cache
+and the cores go off, the power domain and the clocks stay on.
+
 The driver tracks the GPU's busy time: the time with a job in flight, from
 its submit to the signal of its fence. With 'load_period_ms', it reports the
 busy share of each period as report
