@@ -3,7 +3,10 @@ Platform driver for the GS201 SoC of the Google Pixel 7
 The driver 'gs201_platform' hands out the devices of the devices ROM
 (board/google_pixel7/devices) to the other drivers. It switches the power
 domains, clocks, and supplies that the devices name, the supplies via the
-power-management firmware (ACPM).
+power-management firmware (ACPM). Of the domains a driver switches off
+while it keeps its device (Platform session 'power'), only the GPU's shader
+cores ('g3d-cores-power') go off: the other domains keep TZPC or clock state
+that the driver does not restore yet.
 
 It is part of every driver scenario of this repository, e.g.,
 'run/exynos_fb_pixel'.

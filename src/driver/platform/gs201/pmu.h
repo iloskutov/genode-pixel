@@ -109,7 +109,9 @@ struct Driver::Pmu : private Noncopyable
 	 * secure monitor to restore the domain's TZPC settings, which is not
 	 * implemented. The boot loader leaves the display domains on, and
 	 * switching them off would blank the panel. Hence, '_off' leaves a
-	 * domain as it is.
+	 * domain as it is, unless the domain has no TZPC and no clock state
+	 * to keep ('switchable', the GPU's shader cores), as in the vendor's
+	 * PMU tables (empty 'save' sequence, no 'need_smc').
 	 */
 	struct Power_domain : Power, private Genode::Mmio<0x8>
 	{
@@ -125,16 +127,35 @@ struct Driver::Pmu : private Noncopyable
 		Secure_monitor &_monitor;
 		addr_t   const  _phys;   /* physical address of CONFIGURATION */
 		Power          *_parent;
+		bool     const  _switchable;
 
 		Power_domain(Power_domain const &) = delete;
 		Power_domain &operator = (Power_domain const &) = delete;
 
 		Power_domain(Powers &powers, Name const &name, Secure_monitor &monitor,
-		             addr_t phys, Byte_range_ptr const &range, Power *parent)
+		             addr_t phys, Byte_range_ptr const &range, Power *parent,
+		             bool switchable = false)
 		:
 			Power(powers, name), Mmio(range), _monitor(monitor), _phys(phys),
-			_parent(parent)
+			_parent(parent), _switchable(switchable)
 		{ }
+
+		bool _set(bool on)
+		{
+			uint32_t config = read<Config>();
+			Config::Enable::set(config, on);
+			if (!_monitor.write(_phys, config)) {
+				Genode::warning("power domain ", name, ": write refused");
+				return false;
+			}
+
+			for (unsigned i = 0; i < MAX_STATUS_POLLS; i++)
+				if (read<Status::Active>() == on)
+					return true;
+
+			Genode::warning("power domain ", name, " did not go ", on ? "on" : "off");
+			return false;
+		}
 
 		void _on() override
 		{
@@ -143,22 +164,22 @@ struct Driver::Pmu : private Noncopyable
 			if (read<Status::Active>())
 				return;
 
-			Genode::warning("power domain ", name, " is off, powering it up "
-			                "without the TZPC restore of the secure monitor");
+			if (!_switchable)
+				Genode::warning("power domain ", name, " is off, powering it up "
+				                "without the TZPC restore of the secure monitor");
 
-			uint32_t config = read<Config>();
-			Config::Enable::set(config, 1);
-			if (!_monitor.write(_phys, config))
-				Genode::warning("power domain ", name, ": write refused");
-
-			for (unsigned i = 0; i < MAX_STATUS_POLLS; i++)
-				if (read<Status::Active>())
-					return;
-
-			Genode::warning("power domain ", name, " did not become active");
+			_set(true);
 		}
 
-		void _off() override { }
+		void _off() override
+		{
+			if (!_switchable)
+				return;
+
+			_set(false);
+
+			if (_parent) _parent->off();
+		}
 	};
 
 	Attached_mmio<0> _pmu { _env, {(char *)PMU_BASE, PMU_SIZE} };
@@ -187,7 +208,7 @@ struct Driver::Pmu : private Noncopyable
 		_pmu.range_at(PD_G3D_OFFSET), nullptr };
 	Power_domain _g3d_cores_power {
 		_powers, "g3d-cores-power", _monitor, PMU_BASE + PD_EMBEDDED_G3D_OFFSET,
-		_pmu.range_at(PD_EMBEDDED_G3D_OFFSET), &_g3d_power };
+		_pmu.range_at(PD_EMBEDDED_G3D_OFFSET), &_g3d_power, true };
 
 	/*
 	 * The domains of the vendor's PMU tables (flexpmu_cal_local_gs201.h),
