@@ -17,6 +17,7 @@ SRC_CC  += main.cc
 SRC_CC  += emul.cc
 SRC_CC  += firmware.cc
 SRC_CC  += lx_emul/random_dummy.cc
+SRC_CC  += lx_emul/device_power.cc
 SRC_CC  += shared_buffer.cc
 SRC_CC  += session.cc
 SRC_C   += lx_emul.c
@@ -24,6 +25,7 @@ SRC_C   += lx_drm.c
 SRC_C   += lx_user.c
 SRC_C   += clock.c
 SRC_C   += dummies.c
+SRC_C   += lx_emul/pm_domain.c
 SRC_C   += $(notdir $(wildcard $(PRG_DIR)/generated_dummies.c))
 
 vpath %.c  $(PRG_DIR)
