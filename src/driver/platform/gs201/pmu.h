@@ -211,7 +211,8 @@ struct Driver::Pmu : private Noncopyable
 	 * Domains of blocks no driver of the system uses, left on by the boot
 	 * loader and switched off at start, as Linux's genpd does with unused
 	 * domains: camera (csis, pdp, ipp, g3aa, itp, dns, mcsc, gdc, tnr),
-	 * video codec (mfc), 2D engine (g2d), AV1 decoder (bo), tpu, aur.
+	 * video codec (mfc), 2D engine (g2d), AV1 decoder (bo), tpu, aur, and
+	 * the compression engine (eh, kept on by Linux for zram only).
 	 * Children before their parents (ipp below pdp, dns below itp). Each
 	 * takes the vendor's off sequence (flexpmu_cal_local_gs201.h): TZPC
 	 * save by the secure monitor (id: CMU base + 0x10204, 'need_smc' of the
@@ -228,6 +229,7 @@ struct Driver::Pmu : private Noncopyable
 		{ "tnr",  0x2800, 0x1bc00000 }, { "mfc",  0x2380, 0x1c800000 },
 		{ "g2d",  0x2300, 0x1c600000 }, { "bo",   0x2880, 0x1ca00000 },
 		{ "tpu",  0x2900, 0x1cc00000 }, { "aur",  0x2980, 0x25a00000 },
+		{ "eh",   0x1c00, 0x17000000 },
 	};
 
 	void _switch_off_unused()
