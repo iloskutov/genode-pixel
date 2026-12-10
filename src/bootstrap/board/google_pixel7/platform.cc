@@ -225,7 +225,8 @@ static Board::Boot_info keep_boot_dtb()
 	    " bytes, bootconfig: ", config_size, " bytes");
 
 	return { .dtb_addr        = dtb,                 .dtb_size        = size,
-	         .bootconfig_addr = (addr_t)boot_config, .bootconfig_size = config_size };
+	         .bootconfig_addr = (addr_t)boot_config, .bootconfig_size = config_size,
+	         .resume_entry    = 0 };
 }
 
 
@@ -280,6 +281,8 @@ Bootstrap::Platform::Board::Board()
 	core_mmio(Memory_region { ::Board::UART_BASE, ::Board::UART_SIZE },
 	          /* I2C of the MAX77759, the serial reset monitor writes the boot mode */
 	          Memory_region { ::Board::PMIC_I2C_BASE, ::Board::PMIC_I2C_SIZE },
+	          /* the kernel arms it before a CPU powers down when idle */
+	          Memory_region { ::Board::PMU_INTR_GEN_BASE, ::Board::PMU_INTR_GEN_SIZE },
 	          Memory_region { ::Board::Cpu_mmio::IRQ_CONTROLLER_DISTR_BASE,
 	                          ::Board::Cpu_mmio::IRQ_CONTROLLER_DISTR_SIZE },
 	          Memory_region { ::Board::Cpu_mmio::IRQ_CONTROLLER_REDIST_BASE,
@@ -301,6 +304,7 @@ Bootstrap::Platform::Board::Board()
 
 
 	info = keep_boot_dtb();
+	info.resume_entry = (Genode::addr_t)&_pixel7_start_secondary;
 	if (info.dtb_size)
 		reserve(early_ram_regions, info.dtb_addr, info.dtb_size);
 

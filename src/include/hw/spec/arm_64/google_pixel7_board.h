@@ -38,6 +38,9 @@ namespace Board {
 		Genode::size_t dtb_size;
 		Genode::addr_t bootconfig_addr;
 		Genode::size_t bootconfig_size;
+
+		/* where a CPU comes back after it powered down when idle */
+		Genode::addr_t resume_entry;
 	};
 }
 
@@ -57,6 +60,10 @@ namespace Hw::Google_pixel7_board {
 		/* I2C controller of USI13, the bus of the MAX77759 (REBOOT=serial) */
 		PMIC_I2C_BASE = 0x10d60000,
 		PMIC_I2C_SIZE = 0x1000,
+
+		/* interrupts of the PMU, armed by a CPU before its power-down */
+		PMU_INTR_GEN_BASE = 0x18070000,
+		PMU_INTR_GEN_SIZE = 0x1000,
 
 		CACHE_LINE_SIZE_LOG2 = 6, /* 64 bytes */
 	};

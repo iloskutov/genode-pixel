@@ -133,6 +133,37 @@ class Board::Local_interrupt_controller : public Hw::Local_interrupt_controller
 
 		Local_interrupt_controller(Global_interrupt_controller &gic, Cpu &)
 		: Hw::Local_interrupt_controller(gic) { }
+
+		/*
+		 * SGIs and PPIs enabled at the redistributor, all at once
+		 */
+		struct Sgi_ppi_enable : Redistributor_sgi_ppi::Register<0x100, 32> { };
+
+		uint32_t sgi_ppi_enabled() { return _redistr_sgi.read<Sgi_ppi_enable>(); }
+
+		/**
+		 * Set the CPU's interface and redistributor up again after its
+		 * power-down, as at the start, with the SGIs and PPIs of 'enabled'
+		 *
+		 * As Linux does at the CPU's return ('gic_cpu_sys_reg_init'), an
+		 * EOI also deactivates the interrupt (EOImode 0, the kernel never
+		 * writes ICC_DIR_EL1) and no priority is active. Both are UNKNOWN
+		 * after a reset.
+		 */
+		void power_up(uint32_t const enabled)
+		{
+			_redistributor_init();
+			_cpui.init();
+
+			uint64_t ctlr = 0;
+			asm volatile ("mrs %0, S3_0_C12_C12_4" : "=r" (ctlr));
+			asm volatile ("msr S3_0_C12_C12_4, %0  \n" /* ICC_CTLR_EL1 */
+			              "msr S3_0_C12_C9_0, xzr  \n" /* ICC_AP1R0_EL1 */
+			              "isb"
+			              :: "r" (ctlr & ~2ULL) : "memory");
+
+			_redistr_sgi.write<Sgi_ppi_enable>(enabled);
+		}
 };
 
 #endif /* _CORE__BOARD__GOOGLE_PIXEL7__GICV3_H_ */

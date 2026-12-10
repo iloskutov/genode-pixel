@@ -21,7 +21,38 @@
 	.global _pixel7_start_secondary
 	_pixel7_start_secondary:
 	bl pixel7_sanitize_cpu_state
+	bl pixel7_invalidate_stack
 	b  _crt0_start_secondary
+
+
+	/******************************************************
+	 ** void pixel7_invalidate_stack()                   **
+	 **                                                  **
+	 ** Needs no stack, modifies x8-x11 only             **
+	 ******************************************************/
+
+	/*
+	 * A CPU that comes back after its power-down when idle runs bootstrap
+	 * again: its stack is written with the MMU off and read with the MMU
+	 * on. The caches may still hold lines of the stack from its last run,
+	 * which the reads with the MMU on would hit. Drop them first.
+	 */
+	pixel7_invalidate_stack:
+	mrs  x8, mpidr_el1
+	ubfx x8, x8, #8, #8         /* CPU number: Aff1 (MT set) */
+	ldr  x9, =bootstrap_stack_size
+	ldr  x9, [x9]
+	mul  x10, x8, x9
+	ldr  x8, =bootstrap_stack
+	add  x10, x10, x8           /* start of the CPU's stack */
+	add  x11, x10, x9           /* end */
+	1:
+	dc   ivac, x10
+	add  x10, x10, #64          /* cache line size */
+	cmp  x10, x11
+	b.lo 1b
+	dsb  sy
+	ret
 
 
 	/******************************************************
@@ -57,6 +88,17 @@
 
 	/* no traps of debug and performance-monitor accesses to EL2 */
 	msr  mdcr_el2, xzr
+
+	/*
+	 * System-register interface of the GIC for EL2 and EL1 (ICC_SRE_EL2:
+	 * SRE, Enable). The boot loader sets it, a CPU that comes back after
+	 * its power-down has it reset: without it, no interrupt reaches EL1.
+	 */
+	mrs  x8, S3_4_C12_C9_5
+	orr  x8, x8, #0x1
+	orr  x8, x8, #0x8
+	msr  S3_4_C12_C9_5, x8
+	isb
 
 	/*
 	 * WXN, E0E, and EE of SCTLR_EL1 are UNKNOWN after reset, the generic

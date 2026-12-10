@@ -49,3 +49,4 @@ include $(call select_from_repositories,lib/mk/spec/arm_v8/core-hw.inc)
 # the ROM 'boot_dtb' (board/google_pixel7/platform_support.cc)
 SRC_CC := $(filter-out spec/arm/platform_support.cc,$(SRC_CC))
 SRC_CC += board/google_pixel7/platform_support.cc
+SRC_CC += board/google_pixel7/cpu_power.cc
