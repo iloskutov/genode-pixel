@@ -14,6 +14,7 @@
 #   <capture>.NN.boot_loader.log  boot loader, up to "Starting Linux kernel"
 #   <capture>.NN.genode.log       the started OS, if it printed lines of
 #                                 Genode ("kernel initialized", "[init ...")
+#                                 or of the muesli kernel ("muesli kernel")
 #   <capture>.NN.other_os.log     the started OS otherwise (e.g. Android)
 #
 # A boot ends where the boot loader starts again ("MAX77759 VENDOR_SBUSW_CTRL"
@@ -71,7 +72,7 @@ split_one()
 			genode = 0; open_part("os")
 			next
 		}
-		kind_now == "os" && /^(kernel initialized|\[init[] ])/ { genode = 1 }
+		kind_now == "os" && /^(kernel initialized|muesli kernel|\[init[] ])/ { genode = 1 }
 		{ print > fn }
 		END { end_part() }
 	' | while read -r f; do

@@ -17,6 +17,8 @@
 #
 #   make run/<scenario> KERNEL=hw BOARD=google_pixel7 REBOOT=serial
 #
+# (KERNEL as PIXEL_KERNEL says)
+#
 # in the build directory, brings the phone into its boot loader (from
 # Android via 'adb reboot bootloader'), starts the serial capture, boots the
 # image with 'fastboot boot', captures for <seconds> (default 30), and
@@ -65,6 +67,8 @@
 #
 #   PIXEL_LOG_DIR    log directory (default ~/tmp/pixel-logs)
 #   PIXEL_BUILD_DIR  build directory (default <genode>/build/arm_v8a)
+#   PIXEL_KERNEL     kernel of the image (default hw), e.g. muesli with
+#                    PIXEL_BUILD_DIR=<genode>/build/muesli_pixel
 #   PIXEL_UART_ID    USB ID vendor:product of the UART adapter (default
 #                    1a86:55d3), its serial device is looked up by this ID, a
 #                    name like /dev/ttyACM0 may change with every boot of the PC
@@ -83,6 +87,7 @@ GENODE_DIR="$(cd "$PIXEL_DIR/../.." && pwd)"
 
 LOG_DIR="${PIXEL_LOG_DIR:-$HOME/tmp/pixel-logs}"
 BUILD_DIR="${PIXEL_BUILD_DIR:-$GENODE_DIR/build/arm_v8a}"
+KERNEL="${PIXEL_KERNEL:-hw}"
 UART_ID="${PIXEL_UART_ID:-1a86:55d3}"
 
 # serial devices of the USB device with the ID vendor:product
@@ -410,7 +415,7 @@ done
 log "Building run/$SCENARIO (build.log)..."
 IMAGE="$BUILD_DIR/var/run/$SCENARIO.img"
 rm -f "$IMAGE"
-make -C "$BUILD_DIR" "run/$SCENARIO" KERNEL=hw BOARD=google_pixel7 REBOOT=serial \
+make -C "$BUILD_DIR" "run/$SCENARIO" KERNEL="$KERNEL" BOARD=google_pixel7 REBOOT=serial \
 	> "$RUN_DIR/build.log" 2>&1 9>&- &
 echo $! > "$LOG_DIR/.device_test.build"
 wait $!
