@@ -21,7 +21,7 @@ proc getprop_file { } {
 
 proc modem_pixel_drivers { } {
 	return {
-+ start platform | caps: 150 | ram: 2M | managing_system: yes
++ start platform | caps: 150 | ram: 4M | managing_system: yes
   + binary gs201_platform
   + provides
     + service Platform

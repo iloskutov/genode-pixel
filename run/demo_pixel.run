@@ -222,7 +222,7 @@ config
 
 + default | caps: 100 | ram: 1M
 
-+ start platform | caps: 150 | ram: 2M | managing_system: yes
++ start platform | caps: 150 | ram: 4M | managing_system: yes
   + binary gs201_platform
   + provides
     + service Platform
