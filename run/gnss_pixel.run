@@ -59,6 +59,27 @@ set fd [open [run_dir]/genode/lhd.conf w]
 puts $fd "$lhd_conf\nLogLevel=*:[expr {[info exists ::env(LOG_LEVEL)] ? $::env(LOG_LEVEL) : {V}}]"
 close $fd
 
+#
+# gpsd's config of the phone with a job of periodic fixes, started at the
+# command line, and the NMEA output into the log
+#
+set gps_xml [exec tar xOf $vendor_tar vendor/etc/gnss/gps.xml]
+regsub {NmeaOutName="[^"]*"} $gps_xml {NmeaOutName="/dev/nmea"} gps_xml
+# TEMPORARY: gpsd debug log
+regsub {LogEnabled="false"} $gps_xml {LogEnabled="true"} gps_xml
+regsub {Log="JAVA"} $gps_xml {Log="LOGCAT"} gps_xml
+regsub {LogPriMask="LOG_INFO"} $gps_xml {LogPriMask="LOG_DEBUG"} gps_xml
+regsub {LogFacMask="[^"]*"} $gps_xml {LogFacMask="LOG_DEFAULT | LOG_GLLAPI | LOG_NMEA"} gps_xml
+regsub {</glgps>} $gps_xml {  <job id="Periodic">
+    <task>
+      <req_pos/>
+    </task>
+  </job>
+</glgps>} gps_xml
+set fd [open [run_dir]/genode/gps.xml w]
+puts $fd $gps_xml
+close $fd
+
 install_config {
 config
 + parent-provides
@@ -81,7 +102,8 @@ config
   + provides
     + service Platform
     + service Dma
-  + config
+    + service Rtc
+  + config | rtc: yes
     + policy | label_prefix: gs201_pio | info: yes
       + device gpio_far_alive
       + device gpio_peric0
@@ -136,17 +158,24 @@ config
 
 + start gps_vfs | caps: 150 | ram: 16M
   . the state directory of the daemons with the named pipes between lhd
-  . and its clients gpsd and chd, which lhd opens but does not create
+  . and its clients gpsd and chd, which lhd opens but does not create;
+  . the pipes come first: a write open creates its file in the first file
+  . system that takes it, a RAM file would hide the pipe
   + binary vfs
   + provides | + service File_system
   + config
     + vfs
-      + ram
       + pipe
         + fifo .pipe.gpsd_to_lhd.to_server
         + fifo .pipe.gpsd_to_lhd.to_client
         + fifo .pipe.chd_to_lhd.to_server
         + fifo .pipe.chd_to_lhd.to_client
+        + fifo .gps.interface.pipe.to_gpsd
+        + fifo .gps.interface.pipe.to_jni
+        + fifo .flp.interface.pipe.to_gpsd
+        + fifo .flp.interface.pipe.to_jni
+        + fifo glgpsctrl
+      + ram
     + default-policy | root: / | writeable: yes
   + route | + any-service | + parent
 
@@ -169,12 +198,42 @@ config
       + dir dev
         + log
         + jitterentropy random
-    + libc | stdout: /dev/log | stderr: /dev/log | rng: /dev/random | cwd: /
+        + rtc
+    + libc | stdout: /dev/log | stderr: /dev/log | rng: /dev/random | rtc: /dev/rtc | cwd: /
   + route
     + service Android_chardev | + child bcm47765_gnss
     + service File_system     | + child gps_vfs
     + service Timer           | + child timer
+    + service Rtc             | + child platform
     + any-service             | + parent
+
++ start gpsd | caps: 400 | ram: 256M
+  + binary android_loader
+  + config | program: /vendor/bin/hw/gpsd
+    + arg | value: /vendor/bin/hw/gpsd
+    + arg | value: -c
+    + arg | value: /etc/gps.xml
+    + arg | value: Periodic
+    + env | value: ANDROID_ROOT=/system
+    + undeclared_service | name: android.frameworks.sensorservice.ISensorManager/default
+    + vfs
+      + tar android.tar
+      + dir etc | + rom gps.xml
+      + dir data
+        + dir vendor | + dir gps | + fs | label: gps -> /
+      + dir sdcard | + ram
+      + dir sys    | + dir power | + ram
+      + dir dev
+        + log
+        + log | name: nmea | label: nmea
+        + jitterentropy random
+        + rtc
+    + libc | stdout: /dev/log | stderr: /dev/log | rng: /dev/random | rtc: /dev/rtc | cwd: /
+  + route
+    + service File_system | + child gps_vfs
+    + service Timer       | + child timer
+    + service Rtc         | + child platform
+    + any-service         | + parent
 -
 }
 
