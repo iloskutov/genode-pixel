@@ -7,25 +7,27 @@
 # device nodes of 'bcm47765_gnss': it takes the receiver out of standby,
 # uploads its patch (SensorHub.patch) over the SPI stream "ttyBCM", and
 # carries the receiver's messages. gpsd computes the fixes from them.
-# 'gnss_nmea' starts gpsd's job of periodic fixes over gpsd's control pipe,
+# 'modem_orchestrator' runs both as Android's init does, from the phone's
+# init.gps.rc, and restarts them when they exit. 'gnss_nmea' starts gpsd's job of periodic fixes over gpsd's control pipe,
 # reads gpsd's NMEA, and reports it as 'gnss_state', which 'report_rom'
 # logs.
 #
-# State: the job starts and NMEA arrives, but gpsd ends the request after
-# some seconds without a fix ("OnResponse(...) invalid") and exits with
-# "ASSERT:GL_STOP_RESTART", for Android's init to restart it.
+# State (2026-12-14): the job runs for minutes with NMEA each second,
+# without a fix indoors (no satellite in view).
 #
 # The files of the phone are not part of Genode. 'tool/collect_gnss_files'
 # copies them from the product directory of the phone's LineageOS build
 # into 'contrib/pixel_gnss_vendor.tar'.
 #
-# 'android_loader', 'android_prop', 'android_binder' and 'gnss_nmea' come
+# 'android_loader', 'android_prop', 'android_binder', 'modem_orchestrator'
+# and 'gnss_nmea' come
 # from the depot of this tree at the versions below (README of
 # 'goa-packages'):
 #
 #   goa export -C android-launcher/android_prop
 #   goa export -C android-launcher/android_binder
 #   goa export -C android-launcher/android_loader
+#   goa export -C android-launcher/modem_orchestrator
 #   goa export -C android-launcher/gnss_nmea
 #
 #   make run/gnss_pixel KERNEL=hw BOARD=google_pixel7
@@ -46,7 +48,7 @@ build {
 	driver/pin/gs201
 	server/vfs
 	lib/vfs lib/vfs_import lib/vfs_jitterentropy lib/vfs_pipe
-	lib/libc lib/libm lib/posix lib/stdcxx
+	lib/libc lib/libm lib/posix lib/stdcxx lib/sandbox
 	driver/gnss/bcm47765
 	server/report_rom
 }
@@ -56,13 +58,24 @@ create_boot_directory
 import_from_depot iloskutov_pixel7/src/android_loader/2026-11-14 \
                   iloskutov_pixel7/src/android_prop/2026-11-07 \
                   iloskutov_pixel7/src/android_binder/2026-11-07 \
+                  iloskutov_pixel7/src/modem_orchestrator/2026-11-07 \
                   iloskutov_pixel7/src/gnss_nmea/2026-12-14
 
 exec cp $vendor_tar [run_dir]/genode/android.tar
 
 #
+# The orchestrator's rules from the phone's init.gps.rc: lhd and gpsd as
+# Android's init runs them, restarted when they exit (scd and the GNSS HAL
+# are not part of the archive and have no template)
+#
+exec mkdir -p [run_dir]/init
+exec tar xf $vendor_tar -C [run_dir]/init vendor/etc/init/init.gps.rc
+exec [repository_contains tool/rc_to_rules]/tool/rc_to_rules -o [run_dir]/genode/rules \
+     [run_dir]/init/vendor/etc/init/init.gps.rc
+
+#
 # lhd's config of the phone with all log levels ('LOG_LEVEL', default V),
-# passed to lhd at /etc/lhd.conf
+# in place of the phone's at /vendor/etc/gnss/lhd.conf
 #
 set lhd_conf [exec tar xOf $vendor_tar vendor/etc/gnss/lhd.conf]
 set fd [open [run_dir]/genode/lhd.conf w]
@@ -148,7 +161,7 @@ config
 + start bcm47765_gnss | caps: 300 | ram: 32M
   + provides | + service Android_chardev
   + config
-    + policy | label_prefix: lhd
+    + policy | label_prefix: modem_orchestrator -> lhd
       + node | name: ttyBCM
       + node | prefix: bbd_
       + node | name: nstandby
@@ -178,73 +191,98 @@ config
         + fifo .pipe.chd_to_lhd.to_server
         + fifo .pipe.chd_to_lhd.to_client
         + fifo .gps.interface.pipe.to_gpsd
-        + fifo .gps.interface.pipe.to_jni
         + fifo .flp.interface.pipe.to_gpsd
-        + fifo .flp.interface.pipe.to_jni
         + fifo glgpsctrl
         + fifo nmea_out
+      . gpsd's messages to the GNSS HAL, which is not there: on Linux,
+      . the open fails without a reader, here they go nowhere instead of
+      . filling a pipe whose pending write would block gpsd's session
+      + null | name: .gps.interface.pipe.to_jni
+      + null | name: .flp.interface.pipe.to_jni
       + ram
     + default-policy | root: / | writeable: yes
   + route | + any-service | + parent
 
-+ start lhd | caps: 400 | ram: 128M
-  + binary android_loader
-  + config | program: /vendor/bin/hw/lhd
-    + arg | value: /vendor/bin/hw/lhd
-    + arg | value: /etc/lhd.conf
-    + env | value: ANDROID_ROOT=/system
-    + chardev | prefix: /dev/ttyBCM
-    + chardev | prefix: /dev/bbd_
-    + chardev | prefix: /sys/devices/platform/10940000.spi/spi_master/spi5/spi5.0/
-    + vfs
-      + tar android.tar
-      + dir etc | + rom lhd.conf
-      + dir data
-        + dir vendor | + dir gps | + fs | label: gps -> /
-      + dir sdcard | + ram
-      + dir sys    | + dir power | + ram
-      + dir dev
-        + log
-        + jitterentropy random
-        + rtc
-    + libc | stdout: /dev/log | stderr: /dev/log | rng: /dev/random | rtc: /dev/rtc | cwd: /
++ start android_prop | caps: 200 | ram: 8M
+  + provides | + service Android_property
+  + config | permissive: no
+    + policy | label: modem_orchestrator -> properties | watch: yes
+      + allow | prefix:
+    + vfs | + dir data | + ram
+    + libc | stdout: /dev/log | stderr: /dev/log
   + route
-    + service Android_chardev | + child bcm47765_gnss
-    + service File_system     | + child gps_vfs
-    + service Timer           | + child timer
-    + service Rtc             | + child platform
-    + any-service             | + parent
+    + service Timer | + child timer
+    + any-service   | + parent
 
-+ start gpsd | caps: 400 | ram: 256M
-  + binary android_loader
-  + config | program: /vendor/bin/hw/gpsd
-    + arg | value: /vendor/bin/hw/gpsd
-    + arg | value: -c
-    + arg | value: /etc/gps.xml
-    + env | value: ANDROID_ROOT=/system
-    + undeclared_service | name: android.frameworks.sensorservice.ISensorManager/default
-    + fifo | path: /data/vendor/gps/glgpsctrl
-    + fifo | path: /data/vendor/gps/nmea_out
-    + vfs
-      + tar android.tar
-      + dir etc | + rom gps.xml
-      + dir data
-        + dir vendor | + dir gps | + fs | label: gps -> /
-      + dir sdcard | + ram
-      + dir sys    | + dir power | + ram
-      + dir dev
-        + log
-        + jitterentropy random
-        + rtc
-    + libc | stdout: /dev/log | stderr: /dev/log | rng: /dev/random | rtc: /dev/rtc | cwd: /
++ start modem_orchestrator | caps: 1200 | ram: 420M
+  + config
+    + class_start main
+    + parent-provides
+      + service ROM
+      + service PD
+      + service CPU
+      + service LOG
+      + service RM
+      + service Timer
+      + service Rtc
+      + service Android_property
+      + service Android_chardev
+      + service File_system
+    + template | service: lhd | caps: 400 | ram: 128M
+      + loader
+        + env | value: ANDROID_ROOT=/system
+        + chardev | prefix: /dev/ttyBCM
+        + chardev | prefix: /dev/bbd_
+        + chardev | prefix: /sys/devices/platform/10940000.spi/spi_master/spi5/spi5.0/
+        + fifo | path: /data/vendor/gps/.pipe.gpsd_to_lhd.to_server
+        + fifo | path: /data/vendor/gps/.pipe.gpsd_to_lhd.to_client
+        + vfs
+          + dir vendor | + dir etc | + dir gnss | + rom lhd.conf
+          + tar android.tar
+          + dir data
+            + dir vendor | + dir gps | + fs | label: gps -> /
+          + dir sdcard | + ram
+          + dir sys    | + dir power | + ram
+          + dir dev
+            + log
+            + jitterentropy random
+            + rtc
+        + libc | stdout: /dev/log | stderr: /dev/log | rng: /dev/random | rtc: /dev/rtc | cwd: /
+    + template | service: gpsd | caps: 400 | ram: 256M
+      + loader
+        + env | value: ANDROID_ROOT=/system
+        + undeclared_service | name: android.frameworks.sensorservice.ISensorManager/default
+        + fifo | path: /data/vendor/gps/glgpsctrl
+        + fifo | path: /data/vendor/gps/nmea_out
+        + fifo | path: /data/vendor/gps/.pipe.gpsd_to_lhd.to_server
+        + fifo | path: /data/vendor/gps/.pipe.gpsd_to_lhd.to_client
+        + fifo | path: /data/vendor/gps/.gps.interface.pipe.to_gpsd
+        + fifo | path: /data/vendor/gps/.flp.interface.pipe.to_gpsd
+        + vfs
+          + dir vendor | + dir etc | + dir gnss | + rom gps.xml
+          + tar android.tar
+          + dir data
+            + dir vendor | + dir gps | + fs | label: gps -> /
+          + dir sdcard | + ram
+          + dir sys    | + dir power | + ram
+          + dir dev
+            + log
+            + jitterentropy random
+            + rtc
+        + libc | stdout: /dev/log | stderr: /dev/log | rng: /dev/random | rtc: /dev/rtc | cwd: /
+    + vfs | + dir dev | + log
+    + libc | stdout: /dev/log | stderr: /dev/log
   + route
-    + service File_system | + child gps_vfs
-    + service Timer       | + child timer
-    + service Rtc         | + child platform
-    + any-service         | + parent
+    + service Android_property | + child android_prop
+    + service Android_chardev  | + child bcm47765_gnss
+    + service File_system      | + child gps_vfs
+    + service Timer            | + child timer
+    + service Rtc              | + child platform
+    + service Report           | + child report_rom
+    + any-service              | + parent
 
 + start gnss_nmea | caps: 100 | ram: 4M
-  + config | verbose: yes
+  + config | verbose: yes | brm_file: /vendor/etc/gnss/gps.xml
     + vfs | + dir gps | + fs | label: gps -> /
   + route
     + service File_system | + child gps_vfs
