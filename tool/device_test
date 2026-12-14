@@ -20,7 +20,8 @@
 # (KERNEL as PIXEL_KERNEL says)
 #
 # in the build directory, brings the phone into its boot loader (from
-# Android via 'adb reboot bootloader'), starts the serial capture, boots the
+# Android via 'adb reboot bootloader', from a running MüesliOS image via
+# 'lf reboot bootloader --yes'), starts the serial capture, boots the
 # image with 'fastboot boot', captures for <seconds> (default 30), and
 # reboots the phone into its boot loader by sending "RST" over the serial
 # line (the reset monitor of REBOOT=serial). The capture goes on until the
@@ -61,7 +62,9 @@
 #
 # adb runs with its native USB back end (ADB_LIBUSB=0), which the PC's adb 35
 # needs to see the image's adb. The tool restarts the adb server for that
-# when it boots an image.
+# when it boots an image. fastboot and adb run without ANDROID_SERIAL, which
+# both read: with the image's G-genode in it, fastboot would wait for ever,
+# as the boot loader shows the phone's own serial number.
 #
 # Environment:
 #
@@ -114,6 +117,7 @@ fi
 BAUD=115200
 
 export ADB_LIBUSB=0
+unset ANDROID_SERIAL
 ADB=(adb)
 FASTBOOT=(fastboot)
 if [ -n "${PHONE_SERIAL:-}" ]; then
@@ -205,6 +209,12 @@ in_adb()
 	adb devices 2>/dev/null | awk -v want="${PHONE_SERIAL:-}" '
 		NR > 1 && $2 == "device" && $1 != "G-genode" && (want == "" || $1 == want) { found = 1 }
 		END { exit !found }'
+}
+
+# a running MüesliOS image (adb serial G-genode)
+in_mueslios()
+{
+	timeout 5 adb -s G-genode get-state 2>/dev/null | grep -q device
 }
 
 wait_fastboot()
@@ -445,6 +455,7 @@ for i in $(seq 1 120); do
 	if stop_requested; then MODE=stopped;  break; fi
 	if in_fastboot;    then MODE=fastboot; break; fi
 	if in_adb;         then MODE=adb;      break; fi
+	if in_mueslios;    then MODE=mueslios; break; fi
 	sleep 1
 done
 case "$MODE" in
@@ -459,6 +470,12 @@ adb)
 	log "Phone in ADB mode, rebooting into the boot loader"
 	"${ADB[@]}" reboot bootloader >> "$RUN_DIR/run.log" 2>&1
 	wait_fastboot 60 || { log "Error: phone not in fastboot mode after 60s"; exit 1; }
+	log "Phone in fastboot mode"
+	;;
+mueslios)
+	log "Phone runs MüesliOS, rebooting into the boot loader (leaves the storage first)"
+	timeout 60 adb -s G-genode shell lf reboot bootloader --yes >> "$RUN_DIR/run.log" 2>&1
+	wait_fastboot 180 || { log "Error: phone not in fastboot mode after 180s"; exit 1; }
 	log "Phone in fastboot mode"
 	;;
 *)
