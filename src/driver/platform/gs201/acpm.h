@@ -585,12 +585,52 @@ struct Driver::Acpm : private Noncopyable
 		void _off() override { }
 	};
 
+	/*
+	 * Supplies of the GNSS receiver: LDO9S (core), LDO10S (RF), and LDO11S
+	 * (aux) of the S2MPG13, the enable bit 7 of each. On Android the
+	 * regulator core switches them on as 'regulator-always-on', the GNSS
+	 * driver does not touch them; without them the receiver never answers
+	 * its MCU request. The voltage codes stay as they are.
+	 */
+	struct Gnss_power : Driver::Power
+	{
+		Acpm &_acpm;
+
+		enum {
+			S2MPG13_L9S_CTRL = 0x34, S2MPG13_L10S_CTRL = 0x35,
+			S2MPG13_L11S_CTRL = 0x36, EN_MASK = 0x80, SETTLE_MS = 10,
+		};
+
+		Gnss_power(Powers &powers, Acpm &acpm)
+		:
+			Driver::Power(powers, "gnss-power"), _acpm(acpm)
+		{ }
+
+		void _on() override
+		{
+			bool const ok =
+				_acpm._pmic_update(S2MPG13_L9S_CTRL, EN_MASK, EN_MASK,
+				                   PMIC_CHANNEL_SUB)
+			 && _acpm._pmic_update(S2MPG13_L10S_CTRL, EN_MASK, EN_MASK,
+				                   PMIC_CHANNEL_SUB)
+			 && _acpm._pmic_update(S2MPG13_L11S_CTRL, EN_MASK, EN_MASK,
+				                   PMIC_CHANNEL_SUB);
+			if (!ok)
+				Genode::warning("could not switch on the GNSS supplies");
+
+			_acpm._timer.msleep(SETTLE_MS);
+		}
+
+		void _off() override { }
+	};
+
 	Timer::Connection _timer { _env };
 
 	Touch_power  _touch_power  { _powers, *this };
 	Usb_rails    _usb_rails    { _powers, *this };
 	Sensor_power _sensor_power { _powers, *this };
 	Dmic_power   _dmic_power   { _powers, *this };
+	Gnss_power   _gnss_power   { _powers, *this };
 
 	Acpm(Genode::Env &env, Powers &powers) : _env(env), _powers(powers)
 	{

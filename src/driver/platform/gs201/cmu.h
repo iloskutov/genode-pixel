@@ -6,7 +6,8 @@
  * The register offsets are taken from the vendor's clock description of the
  * GS201 (cmucal-sfr.c) and its device tree. All clocks are fed by the
  * 26 MHz oscillator. Only the clocks of the drivers of this repository are
- * described: the bus clocks of the PERIC0 and PERIC1 blocks, the USI7
+ * described: the bus clocks of the PERIC0 and PERIC1 blocks, the USI5
+ * serial interface in SPI mode (GNSS receiver), the USI7
  * serial interface in SPI mode (speaker amplifiers), the USI0 serial
  * interface in SPI mode (touchscreen), the USI13 serial interface in I2C
  * mode (Type-C controller), the UFS host controller, PCIe channel 1
@@ -200,6 +201,12 @@ struct Driver::Cmu : private Noncopyable
 		TOP_PERIC1_IP_OFFSET  = 0x2110,
 		TOP_PERIC1_NOC_OFFSET = 0x2114,
 
+		/* CMU_PERIC0: USI5 user multiplexer, divider, SPI5 IP and bus clock */
+		USI5_MUX_OFFSET   = 0x0690,
+		USI5_DIV_OFFSET   = 0x1820,
+		SPI5_IPCLK_OFFSET = 0x2088,
+		SPI5_PCLK_OFFSET  = 0x208c,
+
 		/* CMU_PERIC0: USI7 user multiplexer, divider, SPI7 IP and bus clock */
 		USI7_MUX_OFFSET   = 0x06b0,
 		USI7_DIV_OFFSET   = 0x1828,
@@ -237,7 +244,8 @@ struct Driver::Cmu : private Noncopyable
 		PCIE1_DRV_APB_OFFSET   = 0x205c,
 		PCIE1_PHY_APB_OFFSET   = 0x2074,
 
-		/* SYSREG_PERIC0: protocol of USI7 */
+		/* SYSREG_PERIC0: protocol of USI5 and USI7 */
+		USI5_SW_CONF_OFFSET = 0x10,
 		USI7_SW_CONF_OFFSET = 0x18,
 
 		/* SYSREG_PERIC1: protocol of USI0 and USI13 */
@@ -277,6 +285,22 @@ struct Driver::Cmu : private Noncopyable
 	                          _cmu_peric1.range_at(SPI0_PCLK_OFFSET) };
 	Usi_mode _usi0_spi_mode { _clocks, "usi0-spi-mode",
 	                          _sysreg_peric1.range_at(USI0_SW_CONF_OFFSET),
+	                          Usi_mode::SPI };
+
+	/*
+	 * USI5 in SPI mode (GNSS receiver). The oscillator divided by 1, the
+	 * SPI controller divides it by 4: a bus clock of 6.5 MHz.
+	 */
+	Mux      _usi5_mux      { _clocks, "usi5-mux",
+	                          _cmu_peric0.range_at(USI5_MUX_OFFSET) };
+	Div      _usi5_div      { _clocks, "usi5-div", _osc_clk, 1,
+	                          _cmu_peric0.range_at(USI5_DIV_OFFSET) };
+	Gate     _spi5_ipclk    { _clocks, "spi5-ipclk", _usi5_div,
+	                          _cmu_peric0.range_at(SPI5_IPCLK_OFFSET) };
+	Gate     _spi5_pclk     { _clocks, "spi5-pclk",  _osc_clk,
+	                          _cmu_peric0.range_at(SPI5_PCLK_OFFSET) };
+	Usi_mode _usi5_spi_mode { _clocks, "usi5-spi-mode",
+	                          _sysreg_peric0.range_at(USI5_SW_CONF_OFFSET),
 	                          Usi_mode::SPI };
 
 	/*

@@ -1,0 +1,186 @@
+#
+# The phone's GNSS hub daemon lhd starts the GNSS receiver of the Google
+# Pixel 7
+#
+# The unmodified lhd of the phone's Android runs under 'android_loader' of
+# the Goa project of that name and drives the Broadcom BCM47765 through the
+# device nodes of 'bcm47765_gnss': it takes the receiver out of standby,
+# uploads its patch (SensorHub.patch) over the SPI stream "ttyBCM", and
+# carries the receiver's messages. The log shows the nodes lhd opens and
+# lhd's own lines.
+#
+# The files of the phone are not part of Genode. 'tool/collect_gnss_files'
+# copies them from the product directory of the phone's LineageOS build
+# into 'contrib/pixel_gnss_vendor.tar'.
+#
+# 'android_loader', 'android_prop' and 'android_binder' come from the depot of
+# this tree at the versions below (README of 'goa-packages'):
+#
+#   goa export -C android-launcher/android_prop
+#   goa export -C android-launcher/android_binder
+#   goa export -C android-launcher/android_loader
+#
+#   make run/gnss_pixel KERNEL=hw BOARD=google_pixel7
+#
+
+assert {[have_board google_pixel7]}
+
+set vendor_tar [genode_dir]/contrib/pixel_gnss_vendor.tar
+
+if {![file isfile $vendor_tar]} {
+	puts stderr "Error: $vendor_tar missing, see the header of this script"
+	exit 1
+}
+
+build {
+	core init lib/ld timer
+	driver/platform/gs201
+	driver/pin/gs201
+	server/vfs
+	lib/vfs lib/vfs_import lib/vfs_jitterentropy lib/vfs_pipe
+	lib/libc lib/libm lib/posix lib/stdcxx
+	driver/gnss/bcm47765
+}
+
+create_boot_directory
+
+import_from_depot iloskutov_pixel7/src/android_loader/2026-11-14 \
+                  iloskutov_pixel7/src/android_prop/2026-11-07 \
+                  iloskutov_pixel7/src/android_binder/2026-11-07
+
+exec cp $vendor_tar [run_dir]/genode/android.tar
+
+#
+# lhd's config of the phone with all log levels ('LOG_LEVEL', default V),
+# passed to lhd at /etc/lhd.conf
+#
+set lhd_conf [exec tar xOf $vendor_tar vendor/etc/gnss/lhd.conf]
+set fd [open [run_dir]/genode/lhd.conf w]
+puts $fd "$lhd_conf\nLogLevel=*:[expr {[info exists ::env(LOG_LEVEL)] ? $::env(LOG_LEVEL) : {V}}]"
+close $fd
+
+install_config {
+config
++ parent-provides
+  + service ROM
+  + service IRQ
+  + service IO_MEM
+  + service PD
+  + service RM
+  + service CPU
+  + service LOG
+
++ default | caps: 100 | ram: 1M
+
++ start timer
+  + provides | + service Timer
+  + route | + any-service | + parent
+
++ start platform | caps: 150 | ram: 4M | managing_system: yes
+  + binary gs201_platform
+  + provides
+    + service Platform
+    + service Dma
+  + config
+    + policy | label_prefix: gs201_pio | info: yes
+      + device gpio_far_alive
+      + device gpio_peric0
+      + device gpio_hsi2
+    + policy | label_prefix: bcm47765_gnss | info: yes
+      + device spi5
+  + route
+    + service Timer | + child timer
+    + any-service   | + parent
+
++ start gs201_pio | caps: 150 | ram: 2M
+  + provides
+    + service Pin_state
+    + service Pin_control
+    + service IRQ
+  + config
+    + select spi5_clk      | bank: gpp10 | index: 0 | function: 3
+    + select spi5_mosi     | bank: gpp10 | index: 1 | function: 3
+    + select spi5_miso     | bank: gpp10 | index: 2 | function: 3
+    + select spi5_cs       | bank: gpp10 | index: 3 | function: 3
+    + out    gps_mcu_req   | bank: gpp4  | index: 3 | default: no
+    + out    gps_nstandby  | bank: gph2  | index: 3 | default: no
+    + in     gps_mcu_resp  | bank: gph2  | index: 2 | pull: down
+    + in     gps_host_req  | bank: gpa6  | index: 4 | irq: high
+    + policy | label: bcm47765_gnss -> gpp4-3 | pin: gps_mcu_req
+    + policy | label: bcm47765_gnss -> gph2-3 | pin: gps_nstandby
+    + policy | label: bcm47765_gnss -> gph2-2 | pin: gps_mcu_resp
+    + policy | label: bcm47765_gnss -> gpa6-4 | pin: gps_host_req
+    + policy | label: bcm47765_gnss -> 80     | pin: gps_host_req
+      . an interrupt session of a pin is labeled by its GIC interrupt
+  + route
+    + service Platform | + child platform
+    + any-service      | + parent
+
++ start bcm47765_gnss | caps: 300 | ram: 32M
+  + provides | + service Android_chardev
+  + config
+    + policy | label_prefix: lhd
+      + node | name: ttyBCM
+      + node | prefix: bbd_
+      + node | name: nstandby
+      + node | name: sspmcureq
+  + route
+    + service ROM | label: dtb | + parent | label: bcm47765_gnss-google_pixel7.dtb
+    + service Platform    | + child platform
+    + service Dma         | + child platform
+    + service Pin_state   | + child gs201_pio
+    + service Pin_control | + child gs201_pio
+    + service IRQ         | + child gs201_pio
+    + service Timer       | + child timer
+    + any-service         | + parent
+
++ start gps_vfs | caps: 150 | ram: 16M
+  . the state directory of the daemons with the named pipes between lhd
+  . and its clients gpsd and chd, which lhd opens but does not create
+  + binary vfs
+  + provides | + service File_system
+  + config
+    + vfs
+      + ram
+      + pipe
+        + fifo .pipe.gpsd_to_lhd.to_server
+        + fifo .pipe.gpsd_to_lhd.to_client
+        + fifo .pipe.chd_to_lhd.to_server
+        + fifo .pipe.chd_to_lhd.to_client
+    + default-policy | root: / | writeable: yes
+  + route | + any-service | + parent
+
++ start lhd | caps: 400 | ram: 128M
+  + binary android_loader
+  + config | program: /vendor/bin/hw/lhd
+    + arg | value: /vendor/bin/hw/lhd
+    + arg | value: /etc/lhd.conf
+    + env | value: ANDROID_ROOT=/system
+    + chardev | prefix: /dev/ttyBCM
+    + chardev | prefix: /dev/bbd_
+    + chardev | prefix: /sys/devices/platform/10940000.spi/spi_master/spi5/spi5.0/
+    + vfs
+      + tar android.tar
+      + dir etc | + rom lhd.conf
+      + dir data
+        + dir vendor | + dir gps | + fs | label: gps -> /
+      + dir sdcard | + ram
+      + dir sys    | + dir power | + ram
+      + dir dev
+        + log
+        + jitterentropy random
+    + libc | stdout: /dev/log | stderr: /dev/log | rng: /dev/random | cwd: /
+  + route
+    + service Android_chardev | + child bcm47765_gnss
+    + service File_system     | + child gps_vfs
+    + service Timer           | + child timer
+    + any-service             | + parent
+-
+}
+
+copy_file [file join [repository_contains board/google_pixel7/devices] \
+                     board google_pixel7 devices] [run_dir]/genode/devices
+
+build_boot_image [build_artifacts]
+
+run_genode_until forever

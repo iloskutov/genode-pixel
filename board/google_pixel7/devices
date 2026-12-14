@@ -19,6 +19,7 @@ devices
   .
   + io_mem | address: 0x180e0000 | size: 0x1000
   + irq    | number: 79 | . gpa6-3, interrupt of the top speaker amplifier
+  + irq    | number: 80 | . gpa6-4, host request of the GNSS receiver
   + irq    | number: 84 | . gpa7-0, interrupt of the touchscreen
   + irq    | number: 91 | . gpa8-3, wakeup by the modem (CP2AP_WAKEUP)
   + irq    | number: 92 | . gpa8-4, modem active (CP2AP_PHONE_ACTIVE)
@@ -149,6 +150,21 @@ devices
   + clock spi0-pclk  | driver_name: gate_spi_clk
   + clock usi0-spi-mode
   + power-domain touch-power
+
++ device spi5 | type: samsung,exynos-spi
+  .
+  . SPI controller of USI5, the bus of the Broadcom BCM47765 GNSS receiver.
+  .
+  + io_mem | address: 0x10940000 | size: 0x1000
+  + irq    | number: 710
+  + clock top-peric0-ip
+  + clock top-peric0-noc
+  + clock usi5-mux
+  + clock usi5-div
+  + clock spi5-ipclk | driver_name: ipclk_spi
+  + clock spi5-pclk  | driver_name: gate_spi_clk
+  + clock usi5-spi-mode
+  + power-domain gnss-power
 
 + device spi7 | type: samsung,exynos-spi
   .

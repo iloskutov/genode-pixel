@@ -1,0 +1,120 @@
+/dts-v1/;
+
+/*
+ * \brief  Device tree of the GNSS receiver of the Google Pixel 7
+ * \author Ivan Loskutov
+ * \date   2026-12-14
+ *
+ * The tree describes what the GNSS driver needs: the SPI controller of USI5
+ * with the Broadcom BCM47765, the GPIO banks of its four lines, and the
+ * interrupt controller. The values are those of the vendor's device tree
+ * for the phone (gs201-panther), with these changes:
+ *
+ * - The SPI controller runs in CPU mode (FIFO) instead of DMA mode, so the
+ *   DMA properties are left out.
+ * - The receiver's SPI clock is 6.5 MHz instead of 26 MHz: the controller
+ *   divides its 26 MHz clock by 4, and the driver cannot change the rate of
+ *   the clock.
+ *
+ * Left out are references that have no counterpart in the driver's Linux
+ * emulation environment: clocks and the USI system registers (both handled
+ * by the platform driver) and pin-control states (the pin driver configures
+ * the SPI pins, the hardware chip select included).
+ */
+
+/*
+ * SPDX-License-Identifier: GPL-2.0
+ */
+
+/ {
+	model = "GS201 PANTHER MP based on GS201";
+	#address-cells = <2>;
+	#size-cells = <1>;
+	compatible = "google,GS201 PANTHER", "google,GS201";
+	interrupt-parent = <&gic>;
+
+	/* the SPI driver takes the controller's number from the alias */
+	aliases {
+		spi5 = &spi5;
+	};
+
+	pinctrl@180E0000 {
+		compatible = "google,gs201-pinctrl";
+		reg = <0 0x180e0000 0x1000>;
+
+		/* pin 4: host request (interrupt) of the receiver */
+		gpa6: gpa6 {
+			gpio-controller;
+			#gpio-cells = <2>;
+			interrupt-controller;
+			#interrupt-cells = <3>;
+			interrupt-parent = <&gic>;
+			interrupts = <0 0x2c 4>, <0 0x2d 4>, <0 0x2e 4>, <0 0x2f 4>,
+			             <0 0x30 4>, <0 0x31 4>, <0 0x32 4>, <0 0x33 4>;
+		};
+	};
+
+	pinctrl@10840000 {
+		compatible = "google,gs201-pinctrl";
+		reg = <0 0x10840000 0x1000>;
+
+		/* pin 3: MCU request */
+		gpp4: gpp4 {
+			gpio-controller;
+			#gpio-cells = <2>;
+			interrupt-controller;
+			#interrupt-cells = <3>;
+		};
+	};
+
+	pinctrl@14440000 {
+		compatible = "google,gs201-pinctrl";
+		reg = <0 0x14440000 0x1000>;
+
+		/* pin 2: MCU response, pin 3: nSTANDBY */
+		gph2: gph2 {
+			gpio-controller;
+			#gpio-cells = <2>;
+			interrupt-controller;
+			#interrupt-cells = <3>;
+		};
+	};
+
+	spi5: spi@10940000 {
+		compatible = "samsung,exynos-spi";
+		reg = <0 0x10940000 0x1000>;
+		interrupts = <0 0x2a6 4>;
+		samsung,spi-fifosize = <0x40>;
+		swap-mode = <1>;
+		clock-names = "ipclk_spi", "gate_spi_clk";
+		samsung,usi-offset = <0x10>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		bcm4775@0 {
+			compatible = "ssp-spi,bcm4775";
+			reg = <0>;
+			spi-max-frequency = <6500000>;  /* vendor: 26 MHz */
+			spi-cpol;
+			spi-cpha;
+			mcu-req-gpios  = <&gpp4 3 0>;
+			nstandby-gpios = <&gph2 3 1>;
+			host-req-gpios = <&gpa6 4 0>;
+			mcu-resp-gpios = <&gph2 2 0>;
+
+			controller-data {
+				samsung,spi-feedback-delay = <1>;
+				samsung,spi-chip-select-mode = <0>;
+			};
+		};
+	};
+
+	gic: interrupt-controller@10400000 {
+		compatible = "arm,gic-v3";
+		#interrupt-cells = <3>;
+		interrupt-controller;
+		reg = <0 0x10400000 0x10000>,
+		      <0 0x10440000 0x100000>;
+		interrupts = <1 9 4>;
+	};
+};

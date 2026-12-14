@@ -136,6 +136,7 @@ static const char * lx_emul_initcall_order[] = {
 	"__initcall_evdev_init6",
 	"__initcall_s3c64xx_spi_driver_init6",
 	"__initcall_fts_ts_init6",
+	"__initcall_bcm_spi_init6",
 	"__initcall_trusty_virtio_driver_init6",
 	"__initcall_gsa_driver_init6",
 	"__initcall_mbox_wc_init6",

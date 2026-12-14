@@ -1,0 +1,11 @@
+LICENSE   := GPLv2
+VERSION   := git
+DOWNLOADS := google_gps_bcm47765.git
+
+#
+# GNSS receiver of the Pixel 7 (Broadcom BCM47765 on SPI5) as used by the
+# GNSS driver. The revision is the head of android-gs-pantah-6.1-android16.
+#
+URL(google_gps_bcm47765) := https://android.googlesource.com/kernel/google-modules/gps/broadcom/bcm47765
+REV(google_gps_bcm47765) := 0d8344da0cf059ee2a682e49f07a3d27b925f4db
+DIR(google_gps_bcm47765) := src/google_gps/bcm47765

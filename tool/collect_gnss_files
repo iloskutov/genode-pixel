@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+#
+# \brief  Collect the files of the GNSS daemons from a LineageOS build
+# \author Ivan Loskutov
+# \date   2026-12-14
+#
+# SPDX-License-Identifier: MIT
+#
+# The GNSS stack runs the phone's own daemons: lhd uploads the receiver's
+# patch and carries its messages, gpsd computes the position. Neither they
+# nor their data are part of Genode. This tool copies them from the product
+# directory of a LineageOS build for the phone
+# ('out/target/product/panther') into one tar archive:
+#
+# :contrib/pixel_gnss_vendor.tar:
+#   lhd and gpsd, the libraries they need (recursively, by their ELF
+#   dependencies), their init file, configuration ('vendor/etc/gnss'), and
+#   the receiver's patch ('vendor/firmware/SensorHub.patch'), at their
+#   paths on the phone
+#
+# usage: collect_gnss_files <product directory> [--archive <archive>]
+#
+# The build must be the one the phone's vendor partition comes from. The
+# ELF dependencies are read with 'readelf' (READELF, by default the one of
+# the Genode tool chain if present).
+#
+
+import argparse
+import os
+import subprocess
+import sys
+import tarfile
+
+DAEMONS = [ '/vendor/bin/hw/lhd', '/vendor/bin/hw/gpsd' ]
+
+DATA = [ '/vendor/etc/init/init.gps.rc', '/vendor/etc/gnss',
+         '/vendor/firmware/SensorHub.patch' ]
+
+# search order as 'android_loader' has it: a vendor object finds its
+# libraries in the vendor directories first, a system object in the system
+# directories only
+VENDOR_DIRS = [ '/vendor/lib64/hw', '/vendor/lib64', '/odm/lib64' ]
+SYSTEM_DIRS = [ '/system/lib64', '/system_ext/lib64',
+                '/apex/com.android.runtime/lib64/bionic',
+                '/apex/com.android.runtime/lib64' ]
+
+# directories of APEX libraries that 'android_loader' does not search: a
+# library found there is archived in '/system/lib64'
+APEX_DIRS = [ '/apex/com.android.tethering/lib64' ]
+
+
+def readelf():
+	if os.environ.get('READELF'):
+		return os.environ['READELF']
+	genode = '/usr/local/genode/tool/current/bin/genode-aarch64-readelf'
+	return genode if os.path.exists(genode) else 'readelf'
+
+
+def needed(path):
+	r = subprocess.run([readelf(), '-d', path], capture_output=True, text=True)
+	return [line.split('[', 1)[1].split(']', 1)[0]
+	        for line in r.stdout.splitlines() if '(NEEDED)' in line and '[' in line]
+
+
+def collect(product):
+	"""phone paths of the daemons, their libraries and data"""
+	files, missing = set(), set()
+	todo = list(DAEMONS)
+
+	while todo:
+		path = todo.pop()
+		if path in files:
+			continue
+		if not os.path.isfile(product + path):
+			missing.add(path)
+			continue
+		files.add(path)
+
+		vendor = path.startswith('/vendor/') or path.startswith('/odm/')
+		for lib in needed(product + path):
+			dirs = (VENDOR_DIRS if vendor else []) + SYSTEM_DIRS + APEX_DIRS
+			found = next((d + '/' + lib for d in dirs
+			              if os.path.isfile(product + d + '/' + lib)), None)
+			if found:
+				todo.append(found)
+			else:
+				missing.add(lib)
+
+	for path in DATA:
+		if not os.path.exists(product + path):
+			missing.add(path)
+			continue
+		files.add(path)
+
+	return files, missing
+
+
+def main():
+	parser = argparse.ArgumentParser(description='collect the files of the GNSS daemons')
+	parser.add_argument('product', help='product directory of a LineageOS build')
+	parser.add_argument('--archive', default=os.path.join(os.path.dirname(__file__),
+	                    '..', '..', '..', 'contrib', 'pixel_gnss_vendor.tar'))
+	args = parser.parse_args()
+
+	product = os.path.abspath(args.product)
+	files, missing = collect(product)
+
+	if missing:
+		print('missing:', ' '.join(sorted(missing)), file=sys.stderr)
+		sys.exit(1)
+
+	def reset(info):
+		info.uid = info.gid = 0
+		info.uname = info.gname = ''
+		return info
+
+	with tarfile.open(args.archive, 'w') as tar:
+		for path in sorted(files):
+			name = path
+			if os.path.dirname(path) in APEX_DIRS:
+				name = '/system/lib64/' + os.path.basename(path)
+			print('  ' + name)
+			tar.add(product + path, arcname=name.lstrip('/'), filter=reset)
+
+	print('archive:', os.path.abspath(args.archive))
+
+
+if __name__ == '__main__':
+	main()
