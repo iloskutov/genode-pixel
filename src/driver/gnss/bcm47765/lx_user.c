@@ -383,13 +383,18 @@ static void attr_write(struct gnss_node *n, struct lx_bridge_request *r)
 static void trace_io(struct gnss_node *n, char const *op, struct lx_bridge_request *r)
 {
 	static unsigned count;
+	static unsigned long bytes;
 	unsigned char const *b = r->buf;
 
-	if (r->result <= 0 || ++count > 64)
+	if (r->result <= 0)
 		return;
 
-	pr_info("gnss: %s %s %ld: %*ph\n", n->name, op, r->result,
-	        (int)min_t(long, r->result, 16), b);
+	bytes += r->result;
+	if (++count <= 64)
+		pr_info("gnss: %s %s %ld: %*ph\n", n->name, op, r->result,
+		        (int)min_t(long, r->result, 16), b);
+	else if (count % 100 == 0)
+		pr_info("gnss: %u transfers, %lu bytes, last %s %s\n", count, bytes, n->name, op);
 }
 
 

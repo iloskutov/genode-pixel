@@ -6,19 +6,27 @@
 # the Goa project of that name and drives the Broadcom BCM47765 through the
 # device nodes of 'bcm47765_gnss': it takes the receiver out of standby,
 # uploads its patch (SensorHub.patch) over the SPI stream "ttyBCM", and
-# carries the receiver's messages. The log shows the nodes lhd opens and
-# lhd's own lines.
+# carries the receiver's messages. gpsd computes the fixes from them.
+# 'gnss_nmea' starts gpsd's job of periodic fixes over gpsd's control pipe,
+# reads gpsd's NMEA, and reports it as 'gnss_state', which 'report_rom'
+# logs.
+#
+# State: the job starts and NMEA arrives, but gpsd ends the request after
+# some seconds without a fix ("OnResponse(...) invalid") and exits with
+# "ASSERT:GL_STOP_RESTART", for Android's init to restart it.
 #
 # The files of the phone are not part of Genode. 'tool/collect_gnss_files'
 # copies them from the product directory of the phone's LineageOS build
 # into 'contrib/pixel_gnss_vendor.tar'.
 #
-# 'android_loader', 'android_prop' and 'android_binder' come from the depot of
-# this tree at the versions below (README of 'goa-packages'):
+# 'android_loader', 'android_prop', 'android_binder' and 'gnss_nmea' come
+# from the depot of this tree at the versions below (README of
+# 'goa-packages'):
 #
 #   goa export -C android-launcher/android_prop
 #   goa export -C android-launcher/android_binder
 #   goa export -C android-launcher/android_loader
+#   goa export -C android-launcher/gnss_nmea
 #
 #   make run/gnss_pixel KERNEL=hw BOARD=google_pixel7
 #
@@ -40,13 +48,15 @@ build {
 	lib/vfs lib/vfs_import lib/vfs_jitterentropy lib/vfs_pipe
 	lib/libc lib/libm lib/posix lib/stdcxx
 	driver/gnss/bcm47765
+	server/report_rom
 }
 
 create_boot_directory
 
 import_from_depot iloskutov_pixel7/src/android_loader/2026-11-14 \
                   iloskutov_pixel7/src/android_prop/2026-11-07 \
-                  iloskutov_pixel7/src/android_binder/2026-11-07
+                  iloskutov_pixel7/src/android_binder/2026-11-07 \
+                  iloskutov_pixel7/src/gnss_nmea/2026-12-14
 
 exec cp $vendor_tar [run_dir]/genode/android.tar
 
@@ -60,16 +70,13 @@ puts $fd "$lhd_conf\nLogLevel=*:[expr {[info exists ::env(LOG_LEVEL)] ? $::env(L
 close $fd
 
 #
-# gpsd's config of the phone with a job of periodic fixes, started at the
-# command line, and the NMEA output into the log
+# gpsd's config of the phone with a job of periodic fixes, started over the
+# control pipe, and the NMEA output into the fifo of 'gnss_nmea'
 #
 set gps_xml [exec tar xOf $vendor_tar vendor/etc/gnss/gps.xml]
-regsub {NmeaOutName="[^"]*"} $gps_xml {NmeaOutName="/dev/nmea"} gps_xml
-# TEMPORARY: gpsd debug log
-regsub {LogEnabled="false"} $gps_xml {LogEnabled="true"} gps_xml
-regsub {Log="JAVA"} $gps_xml {Log="LOGCAT"} gps_xml
-regsub {LogPriMask="LOG_INFO"} $gps_xml {LogPriMask="LOG_DEBUG"} gps_xml
-regsub {LogFacMask="[^"]*"} $gps_xml {LogFacMask="LOG_DEFAULT | LOG_GLLAPI | LOG_NMEA"} gps_xml
+regsub {NmeaOutName="[^"]*"} $gps_xml {NmeaOutName="/data/vendor/gps/nmea_out"} gps_xml
+regsub {CtrlPipe="} $gps_xml {CtrlPipeEnabled="true"
+       CtrlPipe="} gps_xml
 regsub {</glgps>} $gps_xml {  <job id="Periodic">
     <task>
       <req_pos/>
@@ -175,6 +182,7 @@ config
         + fifo .flp.interface.pipe.to_gpsd
         + fifo .flp.interface.pipe.to_jni
         + fifo glgpsctrl
+        + fifo nmea_out
       + ram
     + default-policy | root: / | writeable: yes
   + route | + any-service | + parent
@@ -213,9 +221,10 @@ config
     + arg | value: /vendor/bin/hw/gpsd
     + arg | value: -c
     + arg | value: /etc/gps.xml
-    + arg | value: Periodic
     + env | value: ANDROID_ROOT=/system
     + undeclared_service | name: android.frameworks.sensorservice.ISensorManager/default
+    + fifo | path: /data/vendor/gps/glgpsctrl
+    + fifo | path: /data/vendor/gps/nmea_out
     + vfs
       + tar android.tar
       + dir etc | + rom gps.xml
@@ -225,7 +234,6 @@ config
       + dir sys    | + dir power | + ram
       + dir dev
         + log
-        + log | name: nmea | label: nmea
         + jitterentropy random
         + rtc
     + libc | stdout: /dev/log | stderr: /dev/log | rng: /dev/random | rtc: /dev/rtc | cwd: /
@@ -234,6 +242,19 @@ config
     + service Timer       | + child timer
     + service Rtc         | + child platform
     + any-service         | + parent
+
++ start gnss_nmea | caps: 100 | ram: 4M
+  + config | verbose: yes
+    + vfs | + dir gps | + fs | label: gps -> /
+  + route
+    + service File_system | + child gps_vfs
+    + service Report      | + child report_rom
+    + any-service         | + parent
+
++ start report_rom | caps: 100 | ram: 2M
+  + provides | + service Report | + service ROM
+  + config | verbose: yes
+  + route | + any-service | + parent
 -
 }
 
