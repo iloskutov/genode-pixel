@@ -7,8 +7,10 @@
  * bootstrap keeps it (unless built with 'WATCHDOG=off'). A thread of its
  * own restarts the timer every 'period_ms', so a hang of the whole system
  * (the kernel, the hypervisor, a lockup when overheated) resets the phone,
- * while a busy entrypoint of the driver does not. The register layout is
- * that of the Linux driver drivers/watchdog/s3c2410_wdt.c.
+ * while a busy entrypoint of the driver does not. A kernel that restarts
+ * the timer itself (muesli: only while every CPU is alive) keeps its
+ * registers: the driver goes without. The register layout is that of the
+ * Linux driver drivers/watchdog/s3c2410_wdt.c.
  */
 
 /*
@@ -19,6 +21,7 @@
 #define _SRC__DRIVER__PLATFORM__GS201__WATCHDOG_H_
 
 #include <base/attached_io_mem_dataspace.h>
+#include <util/reconstructible.h>
 #include <base/thread.h>
 #include <timer_session/connection.h>
 
@@ -37,12 +40,12 @@ struct Driver::Watchdog : Genode::Thread
 
 	unsigned const _period_ms;
 
-	Genode::Attached_io_mem_dataspace _mmio { _env, BASE, SIZE };
+	Genode::Constructible<Genode::Attached_io_mem_dataspace> _mmio { };
 
 	Timer::Connection _timer { _env };
 
 	Genode::uint32_t volatile &_reg(unsigned offset) {
-		return *(Genode::uint32_t volatile *)(_mmio.local_addr<char>() + offset); }
+		return *(Genode::uint32_t volatile *)(_mmio->local_addr<char>() + offset); }
 
 	void entry() override
 	{
@@ -67,6 +70,11 @@ struct Driver::Watchdog : Genode::Thread
 		Genode::Thread(env, "watchdog", Stack_size { 4096 * sizeof(long) }),
 		_env(env), _period_ms(period_ms)
 	{
+		try { _mmio.construct(_env, BASE, SIZE); }
+		catch (Genode::Attached_dataspace::Invalid_dataspace) {
+			Genode::log("watchdog: restarted by the kernel");
+			return;
+		}
 		start();
 	}
 };
