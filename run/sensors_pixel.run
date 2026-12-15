@@ -9,10 +9,16 @@
 # sub-HAL for its sensors at start, before any client connects: the
 # sub-HAL then reads the sensor list from the AoC.
 #
+# libusf selects its sensor registry by the board revision, which the boot
+# loader of the phone writes into the device tree: the scenario provides
+# the values of this phone as files. It pairs the clocks of the AoC and of
+# the AP by the sysfs attribute "aoc_clock_and_kernel_boottime" of
+# 'pixel_aoc'.
+#
 # The test succeeded when the multi-HAL logs "usf_sensor_hal: Received
 # SENSOR_LIST of size <n>", "usf_sensor_hal: HAL initialized." and
 # "android_rt: addService android.hardware.sensors.ISensors/default".
-# Passed 2026-12-15 (15 sensors). The sub-HAL's CHRE client finds no CHRE
+# Passed 2026-12-15 (42 sensors). The sub-HAL's CHRE client finds no CHRE
 # daemon and retries its socket every 4 s ("socket(1, 5, 0) denied").
 #
 # The files of the phone are not part of Genode.
@@ -77,6 +83,7 @@ set fd [open [run_dir]/genode/aoc_config w]
 puts $fd {config
 + policy | label_prefix: sensors_hal
   + node | prefix: acd-com.google.usf
+  + node | prefix: aoc_clock_and_kernel_boottime
 -}
 close $fd
 
@@ -86,6 +93,23 @@ close $fd
 #
 set fd [open [run_dir]/genode/hals.conf w]
 puts $fd "sensors.usf.so"
+close $fd
+
+#
+# The board revision, which the boot loader writes into the device tree
+# (chosen/plat: big-endian cells, chosen/config/pcbcfg: a string) and
+# libusf takes to select the sensor registry. The values are those of
+# this phone under its Android (a Pixel 7 of stage MP 1.0).
+#
+foreach {name value} {product 4 stage 6 major 1 minor 0 variant 0} {
+	set fd [open [run_dir]/genode/dt_plat_$name w]
+	fconfigure $fd -translation binary
+	puts -nonewline $fd [binary format I $value]
+	close $fd
+}
+set fd [open [run_dir]/genode/dt_pcbcfg w]
+fconfigure $fd -translation binary
+puts -nonewline $fd "G650-07896-06\0"
 close $fd
 
 install_config {
@@ -142,6 +166,8 @@ config
 + start android_prop | caps: 200 | ram: 8M
   + provides | + service Android_property
   + config | permissive: no
+    + property | name: ro.boot.hardware.revision | value: MP1.0
+    + property | name: ro.revision               | value: MP1.0
     + policy | label_prefix: sensors_hal
       + allow | prefix:
     + vfs
@@ -162,6 +188,7 @@ config
     + env | value: ANDROID_ROOT=/system
     + property_service
     + chardev | prefix: /dev/acd-
+    + chardev | prefix: /sys/devices/platform/19000000.aoc/aoc_clock_and_kernel_boottime
     + undeclared_service | name: android.frameworks.stats.IStats/default
     + undeclared_service | name: android.system.suspend.ISystemSuspend/default
     + undeclared_service | name: android.hardware.contexthub.IContextHub/default
@@ -172,7 +199,19 @@ config
       + tar android.tar
       + dir data   | + ram
       + dir mnt    | + ram
-      + dir sys    | + ram
+      + dir sys
+        + ram
+        + dir firmware
+          + dir devicetree
+            + dir base
+              + dir chosen
+                + dir plat
+                  + rom product | label: dt_plat_product
+                  + rom stage   | label: dt_plat_stage
+                  + rom major   | label: dt_plat_major
+                  + rom minor   | label: dt_plat_minor
+                  + rom variant | label: dt_plat_variant
+                + dir config | + rom pcbcfg | label: dt_pcbcfg
       + dir dev
         + log
         + jitterentropy random
