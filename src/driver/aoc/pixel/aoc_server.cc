@@ -4,7 +4,8 @@
  *
  * The policy of a session names the services it may use, by name or name
  * prefix. A service belongs to one session at a time, a session whose
- * services are taken is denied.
+ * services are taken is denied. The services of the channel nodes (acd.c)
+ * are never handed out.
  *
  * ! + policy | label_prefix: pixel_audio
  * !   + service | prefix: audio_
@@ -133,7 +134,7 @@ struct Pixel_aoc::Root : Root_component<Session_component>
 
 		for (unsigned i = 0; i < n; i++) {
 			char const *name = pixel_aoc_service_name(i);
-			if (!name)
+			if (!name || pixel_aoc_service_bound(i))
 				continue;
 
 			bool match = false;

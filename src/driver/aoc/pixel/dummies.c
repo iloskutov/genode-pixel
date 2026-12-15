@@ -150,3 +150,21 @@ loff_t noop_llseek(struct file *file, loff_t offset, int whence)
 {
 	return file->f_pos;
 }
+
+
+#include <linux/moduleparam.h>
+#include <linux/pm_wakeup.h>
+#include <linux/sched.h>
+
+/*
+ * aoc_channel_dev.c: the demultiplexer threads get SCHED_FIFO on Linux,
+ * the lx_kit scheduler has no priorities. The message counters are module
+ * parameters, which nothing reads here. Wakeup sources are not registered
+ * (common dummies).
+ */
+int sched_setscheduler(struct task_struct *p, int policy,
+                       const struct sched_param *param) { return 0; }
+
+const struct kernel_param_ops param_ops_long = { };
+
+void wakeup_source_unregister(struct wakeup_source *ws) { }

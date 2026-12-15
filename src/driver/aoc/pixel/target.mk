@@ -9,7 +9,8 @@
 #     the hardware manager),
 #   - the AoC core (google_aoc port: aoc, mailbox-wc, service core, aoc_ipc),
 #   - the Genode side: Aoc sessions for drivers of AoC services
-#     (aoc_server.cc, aoc_session.c).
+#     (aoc_server.cc, aoc_session.c), and the channel nodes of the vendor's
+#     aoc_channel_dev.c as Android_chardev sessions (acd.c, acd_server.cc).
 #
 # The bring-up is staged by the 'stage' attribute of the 'settings' ROM
 # (lx_user.c, README).
@@ -17,13 +18,13 @@
 
 TARGET   = pixel_aoc
 REQUIRES = arm_v8a
-LIBS     = base jitterentropy pixel_lx_emul
+LIBS     = base jitterentropy pixel_lx_emul android_chardev_server
 
 INC_DIR += $(PRG_DIR)
 INC_DIR += $(LX_SRC_DIR)/scripts/dtc/libfdt
 
-SRC_CC  += main.cc aoc_server.cc
-SRC_C   += lx_user.c lx_emul.c trusty_smc.c s2mpu.c aoc_log.c aoc_session.c dummies.c
+SRC_CC  += main.cc aoc_server.cc acd_server.cc
+SRC_C   += lx_user.c lx_emul.c trusty_smc.c s2mpu.c aoc_log.c aoc_session.c acd.c dummies.c
 SRC_C   += $(notdir $(wildcard $(PRG_DIR)/generated_dummies.c))
 
 # common 6.1 kernel dummies and the ROM-backed firmware loader
@@ -110,8 +111,8 @@ CC_OPT_lx_user += -I$(GSA_DIR) $(TRUSTY_DEFS)
 CC_OPT_lx_emul += -I$(GSA_DIR) $(TRUSTY_DEFS)
 
 #
-# AoC core (google_aoc port). Not built: the service drivers (char, control,
-# channel devices), ion_physical_heap.c (stubbed), aoc/alsa and usb. What
+# AoC core (google_aoc port). Not built: the service drivers (char, control
+# devices), ion_physical_heap.c (stubbed), aoc/alsa and usb. What
 # aocd does with the character device of the service "logging" is done by
 # aoc_log.c.
 #
@@ -151,6 +152,21 @@ CC_OPT_lx_emul += $(AOC_DEFS)
 CC_OPT_dummies += $(AOC_DEFS)
 CC_OPT_aoc_log += $(AOC_DEFS)
 CC_OPT_aoc_session += $(AOC_DEFS)
+
+#
+# Channel nodes (aoc_channel_dev.c of the google_aoc port): its character
+# device and nodes are recorded by acd.c, and the "user" pointers of a read
+# or write are the session buffer, a kernel pointer
+#
+SRC_C += aoc_channel_dev.c
+vpath aoc_channel_dev.c $(AOC_DIR)/aoc
+
+CC_OPT_aoc_channel_dev += -DKBUILD_MODNAME='"aoc_chan"' -DKBUILD_MODFILE='"aoc_chan"' \
+                          $(AOC_DEFS) \
+                          -D__register_chrdev=pixel_aoc_acd_register_chrdev \
+                          -Ddevice_create=pixel_aoc_acd_device_create \
+                          -D__arch_copy_to_user=pixel_aoc_acd_copy_to_user \
+                          -D__arch_copy_from_user=pixel_aoc_acd_copy_from_user
 
 #
 # Device tree, see google_pixel7.dts

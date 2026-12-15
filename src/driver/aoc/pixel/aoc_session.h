@@ -29,6 +29,9 @@ struct pixel_aoc_info
 
 unsigned    pixel_aoc_services(void);   /* 0 while the AoC is not online */
 char const *pixel_aoc_service_name(unsigned index);
+
+/* the service is used by a driver of this component (channel nodes) */
+bool        pixel_aoc_service_bound(unsigned index);
 int         pixel_aoc_info(struct pixel_aoc_info *);
 
 /**

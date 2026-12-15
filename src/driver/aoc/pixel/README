@@ -3,9 +3,11 @@ AoC driver for the Google Pixel 7
 Audio, the sensors and the hotword detection of the phone run on the AoC
 ("always-on compute") DSP. The driver 'pixel_aoc' starts the AoC through
 the security chip (GSA) and Trusty and hands its services to the drivers
-of audio and sensors through Aoc sessions. It is a port of the vendor's
-Linux drivers: the Trusty client (SMC core, virtio transport, TIPC), the
-GSA client and the AoC core with its mailboxes. It needs the ports
+of audio and sensors through Aoc sessions, and its channel services to
+the vendor's sensor stack as Android_chardev sessions. It is a port of the
+vendor's Linux drivers: the Trusty client (SMC core, virtio transport,
+TIPC), the GSA client, the AoC core with its mailboxes, and the channel
+device. It needs the ports
 'pixel_linux', 'google_soc_gs', 'google_trusty', and 'google_aoc'.
 
 Trusty is entered with SMCs through core's system-control interface, so
@@ -38,7 +40,8 @@ completely, up to the first failure. Each stage logs one result line:
 :start: The AoC is started; the stage waits for it to come online and
         logs its services.
 
-The Aoc service is announced when the AoC is online.
+The Aoc and Android_chardev services are announced when the AoC is
+online.
 
 A step that does not advance for 5 seconds is reported ("pixel_aoc:
 still in step ..."): several waits of the vendor code have no timeout.
@@ -66,7 +69,29 @@ The ROM 'config' holds the policies, by session label:
 !   + service | name: decoder_eof
 
 A 'service' node grants the service of that 'name', or all services whose
-names start with 'prefix'.
+names start with 'prefix'. The services of the channel nodes are never
+granted.
+
+
+Channel nodes
+~~~~~~~~~~~~~
+
+The vendor's channel device (aoc_channel_dev.c) binds the services
+com.google.usf, com.google.chre and com.google.bt with their
+".non_wake_up" variants, and usf_sh_mem_doorbell. It has a node
+"acd-<service>" per service, as /dev/acd-<service> on Android. Each
+Android_chardev session is an open file of its node, with a channel of its
+own in the AoC. Messages are read and written whole, at most 1020 bytes.
+A read reports 'would_block' when no message is pending; the count of a
+read includes the 4 bytes of the channel index, as on Linux. A write
+blocks while the AoC's queue is full. The ioctl
+AOCC_IOCTL_ENABLE_SH_MEM_DOORBELL works as on Linux.
+
+The policies of the ROM 'config' name the nodes a client may open:
+
+! config
+! + policy | label_prefix: sensors
+!   + node | prefix: acd-com.google.usf
 
 
 Settings
@@ -99,4 +124,4 @@ Platform and Dma (devices 'gsa', 's2mpu_gsa', 'aoc', 'aoc_mbox0' to
 'settings', 'config', and 'aoc.bin'. The firmware is not part of Genode,
 'tool/pull_audio_firmware' copies it from a phone running Android. The
 scenario 'run/audio_pixel' runs the driver with the audio driver as its
-client.
+client, 'run/aoc_pixel' with a test of the channel nodes.

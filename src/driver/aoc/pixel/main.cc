@@ -1,11 +1,12 @@
 /*
- * \brief  DDE driver of the AoC of the Pixel 7: AoC start, Aoc sessions
+ * \brief  DDE driver of the AoC of the Pixel 7: AoC start, Aoc sessions,
+ *         channel nodes
  * \author Ivan Loskutov
  * \date   2026-10-01
  *
  * Two ROMs configure the driver: 'settings' holds what is fixed for a boot
  * (timeouts, firmware log, firmware size), 'config' the session policies
- * (aoc_session.cc).
+ * (aoc_server.cc, acd_server.cc).
  */
 
 /*
@@ -27,6 +28,7 @@
 
 extern "C" void lx_emul_rom_firmware_size(char const *name, unsigned long size);
 extern "C" void pixel_aoc_session_init(Genode::Env &);
+extern "C" void pixel_aoc_acd_init(Genode::Env &);
 
 namespace Pixel_aoc {
 	using namespace Genode;
@@ -140,6 +142,7 @@ struct Pixel_aoc::Main
 		_system_control.construct(cap);
 
 		pixel_aoc_session_init(_env);
+		pixel_aoc_acd_init(_env);
 
 		_main_ptr = this;
 

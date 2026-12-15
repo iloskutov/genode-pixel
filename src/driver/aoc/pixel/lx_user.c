@@ -41,6 +41,8 @@
 #include <gsa_priv.h>
 #include <aoc.h>          /* google-modules/aoc */
 
+#include "acd.h"
+
 extern enum AOC_FW_STATE       aoc_state;
 extern struct platform_device *aoc_platform_device;
 
@@ -584,6 +586,7 @@ static int bringup_thread(void *arg)
 	else {
 		LOG("bring-up finished");
 		pixel_aoc_session_start();
+		pixel_aoc_acd_start();
 	}
 
 	_step     = "finished";

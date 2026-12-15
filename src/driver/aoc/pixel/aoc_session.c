@@ -105,6 +105,14 @@ char const *pixel_aoc_service_name(unsigned index)
 }
 
 
+bool pixel_aoc_service_bound(unsigned index)
+{
+	struct aoc_service_dev *dev = service(index);
+
+	return dev && dev->dev.driver;
+}
+
+
 int pixel_aoc_info(struct pixel_aoc_info *info)
 {
 	struct aoc_prvdata *p = prvdata();
@@ -124,7 +132,7 @@ bool pixel_aoc_claim(unsigned index, void *ctx)
 {
 	struct aoc_service_dev *dev = service(index);
 
-	if (!dev || _ctx[index] || dev->handler)
+	if (!dev || _ctx[index] || dev->handler || dev->dev.driver)
 		return false;
 
 	_ctx[index]  = ctx;

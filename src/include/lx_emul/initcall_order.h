@@ -143,6 +143,7 @@ static const char * lx_emul_initcall_order[] = {
 	"__initcall_gsa_driver_init6",
 	"__initcall_mbox_wc_init6",
 	"__initcall_aoc_init6",
+	"__initcall_aocc_init6",
 	"__initcall_alsa_timer_init6",
 	"__initcall_alsa_pcm_init6",
 	"__initcall_snd_soc_init6",

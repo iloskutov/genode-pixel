@@ -1,0 +1,137 @@
+#
+# AoC driver for the Google Pixel 7, its channel nodes
+#
+# The AoC driver 'pixel_aoc' starts the AoC DSP through Trusty and the
+# security chip, without the audio driver. Its bring-up logs one line
+# "pixel_aoc: stage <name> ok: ..." or "... FAILED: ..." per stage. The
+# vendor's aoc_channel_dev.c of the driver registers a node per channel
+# service, served as Android_chardev sessions ("pixel_aoc: channel node
+# acd-..."). 'test-aoc_channel' opens a channel on each of them, sends a
+# HubInfoRequest of the CHRE host protocol on acd-com.google.chre, and logs
+# every message it reads. The test succeeded when all stages (smc, gsa,
+# tipc, load, start) log "ok" and each node logs "open". With AOC_LOG=yes
+# the firmware logs "USF: Creating new transport for channel <n>" per open
+# and "USF: Malformed USF message." for the request: all channels carry the
+# vendor's USF transport, whose framing is not public, so nothing answers.
+# Passed 2026-12-15 (channels 2 to 5, both lines in the firmware log).
+#
+# The AoC firmware is not part of Genode. It is taken from the tar archive
+# AUDIO_FW (environment or make variable), by default the one that
+# 'tool/pull_audio_firmware' creates from a phone running Android. A
+# relative path is relative to the build directory.
+#
+#   make run/aoc_pixel KERNEL=hw BOARD=google_pixel7 [AOC_LOG=yes]
+#
+# AOC_LOG=yes forwards the log of the AoC firmware ("pixel_aoc: AOC: ...").
+#
+
+assert {[have_board google_pixel7]}
+
+set aoc_log no
+if {[info exists ::env(AOC_LOG)]} { set aoc_log $::env(AOC_LOG) }
+
+set audio_fw [file join [genode_dir] contrib pixel_audio_firmware.tar]
+if {[info exists ::env(AUDIO_FW)]} {
+	set audio_fw [file normalize $::env(AUDIO_FW)] }
+
+if {![file exists $audio_fw]} {
+	puts stderr "Error: audio firmware '$audio_fw' missing, create it with"
+	puts stderr "       '[genode_dir]/repos/pixel/tool/pull_audio_firmware'"
+	puts stderr "       or name another archive by AUDIO_FW"
+	exit 1
+}
+
+build {
+	core init lib/ld timer
+	driver/platform/gs201
+	driver/aoc/pixel
+	test/aoc_channel
+}
+
+create_boot_directory
+
+exec tar xf $audio_fw -C [run_dir]/genode aoc.bin
+
+# the exact size of the firmware image: a ROM dataspace is page-rounded
+set fd [open [run_dir]/genode/aoc_settings w]
+puts $fd "settings | aoc_log: $aoc_log
++ firmware aoc.bin | size: [file size [run_dir]/genode/aoc.bin]
+-"
+close $fd
+
+set fd [open [run_dir]/genode/aoc_config w]
+puts $fd {config
++ policy | label_prefix: test-aoc_channel
+  + node | prefix: acd-
+-}
+close $fd
+
+install_config {
+config
++ parent-provides
+  + service ROM
+  + service IRQ
+  + service IO_MEM
+  + service PD
+  + service RM
+  + service CPU
+  + service LOG
+
++ default | caps: 100 | ram: 1M
+
++ start timer
+  + provides | + service Timer
+  + route | + any-service | + parent
+
++ start platform | caps: 150 | ram: 4M | managing_system: yes
+  + binary gs201_platform
+  + provides
+    + service Platform
+    + service Dma
+  + config
+    + policy | label_prefix: pixel_aoc | info: yes
+      + device gsa
+      + device s2mpu_gsa
+      + device aoc
+      + device aoc_mbox0
+      + device aoc_mbox1
+      + device aoc_mbox2
+  + route
+    + service Timer | + child timer
+    + any-service   | + parent
+
++ start pixel_aoc | caps: 600 | ram: 96M | managing_system: yes
+  . managing_system: SMCs to Trusty through core's system control. No
+  . affinity: a standard call and its restart must reach Trusty from the
+  . same CPU.
+  + provides
+    + service Aoc
+    + service Android_chardev
+  + route
+    + service ROM | label: dtb      | + parent | label: pixel_aoc-google_pixel7.dtb
+    + service ROM | label: settings | + parent | label: aoc_settings
+    + service ROM | label: config   | + parent | label: aoc_config
+    + service Platform | + child platform
+    + service Dma      | + child platform
+    + service Timer    | + child timer
+    + any-service      | + parent
+
++ start test-aoc_channel | ram: 2M
+  + config | seconds: 20
+    + node acd-com.google.chre | chre: yes
+    + node acd-com.google.chre.non_wake_up
+    + node acd-com.google.usf
+    + node acd-com.google.usf.non_wake_up
+  + route
+    + service Android_chardev | + child pixel_aoc
+    + service Timer           | + child timer
+    + any-service             | + parent
+-
+}
+
+copy_file [file join [repository_contains board/google_pixel7/devices] \
+                     board google_pixel7 devices] [run_dir]/genode/devices
+
+build_boot_image [build_artifacts]
+
+run_genode_until forever
