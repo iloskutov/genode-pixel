@@ -82,6 +82,10 @@ struct gnss_node
 
 	unsigned volatile ready;
 	unsigned          opens;
+
+	/* stall report: last read of the node, readable since */
+	unsigned long last_read, readable_since;
+	bool          stall_reported;
 };
 
 
@@ -260,6 +264,9 @@ static void node_update_ready(struct gnss_node *n)
 	if (ready == n->ready)
 		return;
 
+	if ((ready & LX_BRIDGE_READABLE) && !(n->ready & LX_BRIDGE_READABLE))
+		n->readable_since = jiffies;
+
 	n->ready = ready;
 	genode_bridge_changed();
 }
@@ -418,6 +425,7 @@ static void bridge_read(struct lx_bridge_request *r)
 	}
 
 	r->result = n->fops->read(&n->file, r->buf, r->len, &n->file.f_pos);
+	n->last_read = jiffies;
 	trace_io(n, "read", r);
 	node_update_ready(n);
 }
@@ -454,6 +462,8 @@ struct bridge_worker
 	struct task_struct       *task;
 	struct lx_bridge_request *request;
 	bool                      idle;
+	unsigned long             since;      /* start of the request */
+	bool                      reported;   /* stall reported */
 };
 
 static struct bridge_worker _workers[NUM_WORKERS];
@@ -486,11 +496,74 @@ static int bridge_worker_task(void *arg)
 			continue;
 		}
 
+		w->since    = jiffies;
+		w->reported = false;
 		bridge_execute(w->request);
+		if (w->reported)
+			pr_info("gnss: worker %ld: stalled request done after %u ms\n",
+			        (long)(w - _workers), jiffies_to_msecs(jiffies - w->since));
 		genode_bridge_request_done(w->request);
 		w->request = NULL;
 	}
 	return 0;
+}
+
+
+static char const *op_name(enum lx_bridge_op op)
+{
+	switch (op) {
+	case LX_BRIDGE_OPEN:  return "open";
+	case LX_BRIDGE_CLOSE: return "close";
+	case LX_BRIDGE_READ:  return "read";
+	case LX_BRIDGE_WRITE: return "write";
+	case LX_BRIDGE_IOCTL: return "ioctl";
+	}
+	return "?";
+}
+
+
+/*
+ * Stalls of the clients' operations, reported once each: a request that a
+ * worker executes for more than 2 s, a node readable for more than 3 s
+ * without a read
+ */
+static void report_stalls(void)
+{
+	struct gnss_node *n;
+	unsigned i;
+
+	for (i = 0; i < NUM_WORKERS; i++) {
+		struct bridge_worker     *w = &_workers[i];
+		struct lx_bridge_request *r = w->request;
+
+		if (w->idle || !r || w->reported || time_before(jiffies, w->since + 2*HZ))
+			continue;
+
+		w->reported = true;
+		pr_err("gnss: worker %u: %s of %s (%lu bytes) runs for %u ms\n", i,
+		       op_name(r->op), r->node ? ((struct gnss_node *)r->node)->name : r->name,
+		       r->len, jiffies_to_msecs(jiffies - w->since));
+	}
+
+	list_for_each_entry(n, &_nodes, list) {
+		bool const readable = n->ready & LX_BRIDGE_READABLE;
+		unsigned long const since = max(n->readable_since, n->last_read);
+
+		if (!readable || n->attr) {
+			n->stall_reported = false;
+			continue;
+		}
+		if (time_before(jiffies, since + 3*HZ)) {
+			n->stall_reported = false;
+			continue;
+		}
+		if (n->stall_reported)
+			continue;
+
+		n->stall_reported = true;
+		pr_err("gnss: %s: readable for %u ms without a read (%u opens)\n",
+		       n->name, jiffies_to_msecs(jiffies - since), n->opens);
+	}
 }
 
 
@@ -513,6 +586,8 @@ static int bridge_ready_task(void *arg)
 	for (;;) {
 		list_for_each_entry(n, &_nodes, list)
 			node_update_ready(n);
+
+		report_stalls();
 
 		set_current_state(TASK_INTERRUPTIBLE);
 		schedule_timeout(HZ);
