@@ -1,0 +1,271 @@
+/dts-v1/;
+
+/*
+ * \brief  Device tree of the AoC driver of the Google Pixel 7
+ * \author Ivan Loskutov
+ * \date   2026-10-29
+ *
+ * The tree describes what the AoC driver needs: the Trusty client, the
+ * non-secure mailbox of the security chip (GSA) and the register range of
+ * the GSA's S2MPU, the always-on compute (AoC) with its SysMMU, IOMMU
+ * group, DRAM and three mailboxes, and the interrupt controller. The values
+ * are those of the vendor's device tree for the phone (gs201-panther), with
+ * these changes:
+ *
+ * - Trusty keeps only its 'virtio' child. The component has no driver for
+ *   the 'irq' and 'log' children and uses none of the DMA heaps.
+ * - The GSA node is without its GSC child and without its 's2mpu'
+ *   reference, which only pKVM uses.
+ * - The AoC node has the additional property 'skip-monitor-online-reset':
+ *   the AoC is not restarted when it does not answer within 5 seconds.
+ * - The AoC node is without its pin-control states: the component has no
+ *   pin controller for them.
+ *
+ * The AoC's SysMMU has no driver in the component, but its node must stay
+ * enabled: the AoC driver reads the node through 'iommus', and disabled
+ * nodes are not unflattened.
+ *
+ * The two PMICs named by the first AoC mailbox ('main-pmic', 'sub-pmic')
+ * are kept only as far as the references need them, with the regulators
+ * that supply the AoC's sensors. They are disabled: they have no driver
+ * here (the platform driver switches the rails, the regulator calls of the
+ * drivers are stubs), and a supply without a device made the driver core
+ * defer the probe of the AoC forever.
+ */
+
+/*
+ * SPDX-License-Identifier: GPL-2.0
+ */
+
+/ {
+	model = "GS201 PANTHER MP based on GS201";
+	#address-cells = <2>;
+	#size-cells = <1>;
+	compatible = "google,GS201 PANTHER", "google,GS201";
+	interrupt-parent = <&gic>;
+
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <1>;
+		ranges;
+
+		/* the AoC DRAM, the only region the component uses */
+		aoc_reserve: aoc@94000000 {
+			reg = <0 0x94000000 0x3000000>;
+			no-map;
+		};
+	};
+
+	trusty {
+		compatible = "android,trusty-smc-v1";
+
+		virtio {
+			compatible = "android,trusty-virtio-v1";
+		};
+	};
+
+	iommu_group_aoc: iommu_group_aoc {
+		compatible = "samsung,sysmmu-group";
+	};
+
+	/* no driver, but must stay enabled (see above) */
+	sysmmu_asoc: sysmmu@1A090000 {
+		compatible = "samsung,sysmmu-v8";
+		reg = <0 0x1a090000 0x10000>;
+		interrupts = <0 0x76 4>,
+		             <0 0x77 4>;
+		qos = <0x0f>;
+		sysmmu,secure-irq;
+		sysmmu,secure_base = <0x1a0a0000>;
+		port-name = "ASOC";
+		#iommu-cells = <0>;
+		sysmmu,default_tlb = <0x0a>;
+		sysmmu,tlb_property = <1 0x0a 0x300 0x300010>,
+		                      <2 0x0a 0x300 0x3c0008>,
+		                      <3 0x0a 0x300 0x3c000c>,
+		                      <4 0x0a 0x300 0x3c0000>;
+	};
+
+	mbox_aoc: mbox@176a0000 {
+		acpm-ipc-channel = <2>;
+		sub-pmic = <&s2mpg13>;
+		main-pmic = <&s2mpg12>;
+		compatible = "google,mailbox-whitechapel";
+		#address-cells = <2>;
+		#size-cells = <1>;
+		reg = <0 0x18300000 0x1000>;
+		interrupts = <0 0x4b 4>;
+		mbox-name = "aoc2ap";
+		#mbox-cells = <1>;
+		wc-mbox-non-wake-channels = <0x7000>;
+	};
+
+	mbox_aoc_f1: mbox@18320000 {
+		compatible = "google,mailbox-whitechapel";
+		#address-cells = <2>;
+		#size-cells = <1>;
+		reg = <0 0x18320000 0x1000>;
+		interrupts = <0 0x4c 4>;
+		mbox-name = "aoc_f1_ap";
+		#mbox-cells = <1>;
+		wc-mbox-non-wake-channels = <0xf000>;
+	};
+
+	mbox_aoc_p6: mbox@18340000 {
+		compatible = "google,mailbox-whitechapel";
+		#address-cells = <2>;
+		#size-cells = <1>;
+		reg = <0 0x18340000 0x1000>;
+		interrupts = <0 0x4d 4>;
+		mbox-name = "aoc_p6_ap";
+		#mbox-cells = <1>;
+		wc-mbox-non-wake-channels = <0xf000>;
+	};
+
+	aoc@19000000 {
+		aoc-board-rev = <0x10000>;
+		aoc-board-id = <0x30401>;
+		aoc-board-cfg = "P10";
+		sensor_power_list = "sensor_1v8", "sensor_3v3";
+		sensor_3v3-supply = <&s2mpg13_ldo5>;
+		sensor_1v8-supply = <&s2mpg13_ldo7>;
+		compatible = "google,aoc";
+		reg = <0 0x19000000 0x1000000>,
+		      <0 0x181d0000 0x1000>,
+		      <0 0x1a0b0000 0x1000>,
+		      <0 0x1a060000 0x5000>;
+		reg-names = "blk_aoc", "aoc_req", "aoc_s2mpu", "ssmt_aoc";
+		interrupts = <0 0x74 4>;
+		interrupt-names = "watchdog";
+		gsa-enabled = "true";
+		iommus = <&sysmmu_asoc>;
+		memory-region = <&aoc_reserve>;
+		samsung,iommu-group = <&iommu_group_aoc>;
+		mbox-channels = <0x30>;
+		mbox-names = "aoc2ap", "aoc_f1_ap";
+		mboxes = <&mbox_aoc 0>, <&mbox_aoc 1>, <&mbox_aoc 2>,
+		         <&mbox_aoc 3>, <&mbox_aoc 4>, <&mbox_aoc 5>,
+		         <&mbox_aoc 6>, <&mbox_aoc 7>, <&mbox_aoc 8>,
+		         <&mbox_aoc 9>, <&mbox_aoc 10>, <&mbox_aoc 11>,
+		         <&mbox_aoc 12>, <&mbox_aoc 13>, <&mbox_aoc 14>,
+		         <&mbox_aoc 15>, <&mbox_aoc_f1 0>, <&mbox_aoc_f1 1>,
+		         <&mbox_aoc_f1 2>, <&mbox_aoc_f1 3>, <&mbox_aoc_f1 4>,
+		         <&mbox_aoc_f1 5>, <&mbox_aoc_f1 6>, <&mbox_aoc_f1 7>,
+		         <&mbox_aoc_f1 8>, <&mbox_aoc_f1 9>, <&mbox_aoc_f1 10>,
+		         <&mbox_aoc_f1 11>, <&mbox_aoc_f1 12>, <&mbox_aoc_f1 13>,
+		         <&mbox_aoc_f1 14>, <&mbox_aoc_f1 15>, <&mbox_aoc_p6 0>,
+		         <&mbox_aoc_p6 1>, <&mbox_aoc_p6 2>, <&mbox_aoc_p6 3>,
+		         <&mbox_aoc_p6 4>, <&mbox_aoc_p6 5>, <&mbox_aoc_p6 6>,
+		         <&mbox_aoc_p6 7>, <&mbox_aoc_p6 8>, <&mbox_aoc_p6 9>,
+		         <&mbox_aoc_p6 10>, <&mbox_aoc_p6 11>, <&mbox_aoc_p6 12>,
+		         <&mbox_aoc_p6 13>, <&mbox_aoc_p6 14>, <&mbox_aoc_p6 15>;
+		acpm-ipc-channel = <0x0d>;
+		force-vnom = <0>;
+		gsa-device = <&gsa>;
+		pcu-base = <0xa00000>;
+		gpio-base = <0xd70000>;
+		pcu-db-set-offset = <0xd004>;
+		pcu-db-clr-offset = <0xd008>;
+		cp-aperture-start-offset = <0x7fdf80>;
+		cp-aperture-end-offset = <0x7fffff>;
+		clock-divider = <1>;
+		channel-max-pending-msgs = <0x80>;
+		block-channel-threshold = <0x40>;
+		notify-on-state-transition = "true";
+		hotword-supported = "true";
+		chre-supported = "true";
+		/* not in the vendor's tree */
+		skip-monitor-online-reset;
+	};
+
+	gsa: gsa-ns {
+		compatible = "google,gs101-gsa-v1";
+		#address-cells = <2>;
+		#size-cells = <1>;
+		reg = <0 0x17c90000 0x1000>;
+		interrupts = <0 0x16b 4>;
+	};
+
+	s2mpu_gsa@17c60000 {
+		compatible = "google,s2mpu";
+		reg = <0 0x17c60000 0x10000>;
+		interrupts = <0 0x16e 4>;
+		off-at-boot;
+	};
+
+	gic: interrupt-controller@10400000 {
+		compatible = "arm,gic-v3";
+		#interrupt-cells = <3>;
+		interrupt-controller;
+		reg = <0 0x10400000 0x10000>,
+		      <0 0x10440000 0x100000>;
+		interrupts = <1 9 4>;
+	};
+
+	/* reduced to the path of the PMIC (see above) */
+	acpm_mfd_bus@18100000 {
+		#size-cells = <0>;
+		#address-cells = <1>;
+		compatible = "google,i2c-acpm";
+		status = "okay";
+
+		s2mpg12: s2mpg12mfd@1f {
+			reg = <0x1f>;
+			compatible = "samsung,s2mpg12mfd";
+		};
+	};
+
+	/* reduced to the paths of the PMIC and its regulators (see above) */
+	acpm_mfd_bus@18110000 {
+		#size-cells = <0>;
+		#address-cells = <1>;
+		compatible = "google,i2c-acpm";
+		status = "okay";
+
+		s2mpg13: s2mpg13mfd@2f {
+			reg = <0x2f>;
+			compatible = "samsung,s2mpg13mfd";
+
+			regulators {
+				s2mpg13_ldo7: LDO7S {
+					subsys-name = "Sensors";
+					schematic-name = "L7S_SENSORS";
+					channel-mux-selection = <0x27>;
+					regulator-initial-mode = <3>;
+					regulator-boot-on;
+					regulator-max-microvolt = <1950000>;
+					regulator-min-microvolt = <1600000>;
+					regulator-name = "S2MPG13_LDO7";
+					status = "disabled";
+				};
+
+				s2mpg13_ldo5: LDO5S {
+					subsys-name = "Prox";
+					schematic-name = "L5S_PROX";
+					channel-mux-selection = <0x25>;
+					regulator-initial-mode = <3>;
+					regulator-boot-on;
+					regulator-max-microvolt = <3300000>;
+					regulator-min-microvolt = <2500000>;
+					regulator-name = "S2MPG13_LDO5";
+					status = "disabled";
+				};
+
+				s2mpg13_bucka: BUCKA {
+					channel-en-index = <8>;
+					channel-en-byte-offset = <1>;
+					buck_rail;
+					subsys-name = "IO";
+					schematic-name = "SA";
+					channel-mux-selection = <0x0c>;
+					regulator-initial-mode = <3>;
+					regulator-always-on;
+					regulator-max-microvolt = <2100000>;
+					regulator-min-microvolt = <1700000>;
+					regulator-name = "S2MPG13_BUCKA";
+					status = "disabled";
+				};
+			};
+		};
+	};
+};

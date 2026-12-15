@@ -1,0 +1,102 @@
+AoC driver for the Google Pixel 7
+
+Audio, the sensors and the hotword detection of the phone run on the AoC
+("always-on compute") DSP. The driver 'pixel_aoc' starts the AoC through
+the security chip (GSA) and Trusty and hands its services to the drivers
+of audio and sensors through Aoc sessions. It is a port of the vendor's
+Linux drivers: the Trusty client (SMC core, virtio transport, TIPC), the
+GSA client and the AoC core with its mailboxes. It needs the ports
+'pixel_linux', 'google_soc_gs', 'google_trusty', and 'google_aoc'.
+
+Trusty is entered with SMCs through core's system-control interface, so
+the driver must be started with 'managing_system: yes'. All SMCs are
+issued by one entrypoint, the component must keep its CPU (no affinity
+change): a standard call to Trusty and its restart have to come from the
+same CPU. Trusty asks for CPU time by a doorbell interrupt (SGI 13), which
+cannot reach a component; a thread of the driver enters Trusty
+periodically instead. The GSA reads the AoC firmware through its stage-2
+protection unit (S2MPU), which the boot loader leaves without access; the
+driver opens it for all memory, as pKVM does on Android, around the
+authentication of the firmware.
+
+
+Bring-up
+~~~~~~~~
+
+The devices are probed one after the other. The bring-up always runs
+completely, up to the first failure. Each stage logs one result line:
+
+! pixel_aoc: stage <name> ok: ...
+! pixel_aoc: stage <name> FAILED: ... <raw return values>
+
+:smc:   Fast calls to Trusty: version string, API version.
+:gsa:   Probe of the GSA mailbox, one read-only command (SJTAG status).
+:tipc:  Probe of the Trusty core and its virtio/TIPC transport, the AoC
+        state from the GSA hardware manager.
+:load:  Probe of the AoC mailboxes and the AoC core, firmware load
+        ('aoc.bin'), authentication by the GSA.
+:start: The AoC is started; the stage waits for it to come online and
+        logs its services.
+
+The Aoc service is announced when the AoC is online.
+
+A step that does not advance for 5 seconds is reported ("pixel_aoc:
+still in step ..."): several waits of the vendor code have no timeout.
+
+
+Aoc sessions
+~~~~~~~~~~~~
+
+A session grants a client the services of the AoC that its policy names.
+The client gets the AoC DRAM as a dataspace (the IPC area with the rings
+and queues of all services lies in it), the indices of its services, and
+a signal for each interrupt of the AoC that concerns its services. It
+rings the AoC for one of its services with 'notify'. A service belongs to
+one session at a time; a session that would share one is denied.
+
+The client runs the vendor's service library (aoc_service_core.c,
+aoc_ipc_core.c) on the DRAM, as the AoC core does in Linux. The DRAM is
+the whole carveout: a client sees the services of the others.
+
+The ROM 'config' holds the policies, by session label:
+
+! config
+! + policy | label_prefix: pixel_audio
+!   + service | prefix: audio_
+!   + service | name: decoder_eof
+
+A 'service' node grants the service of that 'name', or all services whose
+names start with 'prefix'.
+
+
+Settings
+~~~~~~~~
+
+The ROM 'settings' holds what is fixed for a boot:
+
+! settings | aoc_log: no
+! + firmware aoc.bin | size: 21328448
+
+:online_timeout_ms: how long stage 'start' waits for the AoC (default 10000).
+:nop_poll_ms:       period of the entries into Trusty (default 200).
+:aoc_log:           forward the log of the AoC firmware (default 'no'):
+                    each line of its service "logging" is printed as
+                    "pixel_aoc: AOC: <line>", at most 'aoc_log_rate' lines
+                    per second after a burst of 'aoc_log_burst' (defaults 20
+                    and 300). 'aoc_log_replies' prints the replies of the
+                    commands that succeeded too. A line blocks the driver
+                    for the time it takes on the serial line (about 10 ms).
+
+A 'firmware' node gives the exact size of a firmware image, a ROM
+dataspace is page-rounded.
+
+
+Sessions and ROMs
+~~~~~~~~~~~~~~~~~
+
+Platform and Dma (devices 'gsa', 's2mpu_gsa', 'aoc', 'aoc_mbox0' to
+'aoc_mbox2'), Timer, and the ROMs 'dtb' (built with the driver),
+'settings', 'config', and 'aoc.bin'. The firmware is not part of Genode,
+'tool/pull_audio_firmware' copies it from a phone running Android. The
+scenario 'run/audio_pixel' runs the driver with the audio driver as its
+client.

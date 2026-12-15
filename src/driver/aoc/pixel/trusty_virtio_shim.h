@@ -8,21 +8,21 @@
  * the buffer, not an address. The shared kernel configuration has no
  * CONFIG_DMA_OPS, so 'set_dma_ops' is an empty inline and the shadow DMA code
  * knows no per-device ops. The ops are recorded in lx_emul.c instead and
- * honoured by the virtio ring (pixel_audio_dma_map_page_attrs).
+ * honoured by the virtio ring (pixel_aoc_dma_map_page_attrs).
  */
 
 /*
  * SPDX-License-Identifier: MIT
  */
 
-#ifndef _PIXEL_AUDIO__TRUSTY_VIRTIO_SHIM_H_
-#define _PIXEL_AUDIO__TRUSTY_VIRTIO_SHIM_H_
+#ifndef _PIXEL_AOC__TRUSTY_VIRTIO_SHIM_H_
+#define _PIXEL_AOC__TRUSTY_VIRTIO_SHIM_H_
 
 #include <linux/dma-map-ops.h>
 
-void pixel_audio_set_dma_ops(struct device *dev,
+void pixel_aoc_set_dma_ops(struct device *dev,
                              const struct dma_map_ops *ops);
 
-#define set_dma_ops pixel_audio_set_dma_ops
+#define set_dma_ops pixel_aoc_set_dma_ops
 
-#endif /* _PIXEL_AUDIO__TRUSTY_VIRTIO_SHIM_H_ */
+#endif /* _PIXEL_AOC__TRUSTY_VIRTIO_SHIM_H_ */

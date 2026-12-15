@@ -14,7 +14,7 @@
  * aoc_char_dev.c is not built. The same read is made here by a kernel
  * thread, each firmware line is printed as
  *
- *   pixel_audio: AOC: <line>
+ *   pixel_aoc: AOC: <line>
  *
  * Framing, as 'aocd' handles it (service "logging": a queue of 256
  * entries of 120 bytes): each read returns one entry. An entry is plain text, zero
@@ -46,7 +46,7 @@
  *
  * The vendor code waits for the reply of an AoC command in a loop that
  * never sleeps, so the thread does not run while a stage issues one
- * command after the other. 'pixel_audio_aoc_log_drain' is the scheduling
+ * command after the other. 'pixel_aoc_aoc_log_drain' is the scheduling
  * point: the caller sleeps until the thread has printed what the firmware
  * logged so far, which also keeps the firmware lines next to the driver
  * lines they belong to.
@@ -70,7 +70,7 @@
 
 extern struct platform_device *aoc_platform_device;
 
-#define LOG(fmt, ...) printk("pixel_audio: aoc_log: " fmt "\n", ##__VA_ARGS__)
+#define LOG(fmt, ...) printk("pixel_aoc: aoc_log: " fmt "\n", ##__VA_ARGS__)
 
 enum {
 	ENTRY_MAX       = 512,   /* the read size of aocd                       */
@@ -138,8 +138,8 @@ static struct aoc_service_dev *service_by_name(char const *name)
 static void budget_refill(void)
 {
 	unsigned long const now  = jiffies;
-	long          const max  = (long)pixel_audio_config.aoc_log_burst * HZ;
-	long          const rate = (long)pixel_audio_config.aoc_log_rate;
+	long          const max  = (long)pixel_aoc_config.aoc_log_burst * HZ;
+	long          const rate = (long)pixel_aoc_config.aoc_log_rate;
 
 	_log.tokens += (long)(now - _log.refilled) * rate;
 	if (_log.tokens > max)
@@ -157,7 +157,7 @@ static void budget_refill(void)
 static bool budget_take(bool important)
 {
 	long const reserve = important
-	                   ? (long)pixel_audio_config.aoc_log_burst * HZ / 4 : 0;
+	                   ? (long)pixel_aoc_config.aoc_log_burst * HZ / 4 : 0;
 
 	budget_refill();
 
@@ -198,8 +198,8 @@ static void report_dropped(void)
 		return;
 
 	LOG("%lu lines dropped (limit %u lines/s, burst %u)",
-	    _log.dropped - _log.dropped_reported, pixel_audio_config.aoc_log_rate,
-	    pixel_audio_config.aoc_log_burst);
+	    _log.dropped - _log.dropped_reported, pixel_aoc_config.aoc_log_rate,
+	    pixel_aoc_config.aoc_log_burst);
 
 	_log.dropped_reported = _log.dropped;
 }
@@ -237,7 +237,7 @@ static void emit_line(char level)
 	important = level == 'E' || level == 'C'
 	         || contains(line, "ERR") || contains(line, "CRT");
 
-	if (!important && !pixel_audio_config.aoc_log_replies
+	if (!important && !pixel_aoc_config.aoc_log_replies
 	 && contains(line, "cmd ID:") && ends_with(line, len, "rc: 0")) {
 		_log.replies++;
 		return;
@@ -255,7 +255,7 @@ static void emit_line(char level)
 
 	report_dropped();
 
-	printk("pixel_audio: AOC: %s%s%s\n", prefix, line, cut ? " ..." : "");
+	printk("pixel_aoc: AOC: %s%s%s\n", prefix, line, cut ? " ..." : "");
 
 	_log.printed++;
 }
@@ -437,12 +437,12 @@ static int log_thread(void *arg)
 }
 
 
-void pixel_audio_aoc_log_start(void)
+void pixel_aoc_aoc_log_start(void)
 {
 	struct aoc_service_dev *dev;
 	aoc_service            *service;
 
-	if (!pixel_audio_config.aoc_log) {
+	if (!pixel_aoc_config.aoc_log) {
 		LOG("off (settings aoc_log=\"no\"), the firmware log stays unread");
 		return;
 	}
@@ -476,7 +476,7 @@ void pixel_audio_aoc_log_start(void)
 	get_device(&dev->dev);
 
 	_log.dev      = dev;
-	_log.tokens   = (long)pixel_audio_config.aoc_log_burst * HZ;
+	_log.tokens   = (long)pixel_aoc_config.aoc_log_burst * HZ;
 	_log.refilled = jiffies;
 
 	_log.status_at = jiffies + msecs_to_jiffies(STATUS_MS);
@@ -492,10 +492,10 @@ void pixel_audio_aoc_log_start(void)
 	    aoc_service_message_slots(service, AOC_UP),
 	    aoc_service_message_size(service, AOC_UP),
 	    aoc_service_slots_available_to_read(service, AOC_UP),
-	    pixel_audio_config.aoc_log_rate, pixel_audio_config.aoc_log_burst,
-	    pixel_audio_config.aoc_log_replies ? "printed" : "counted only");
+	    pixel_aoc_config.aoc_log_rate, pixel_aoc_config.aoc_log_burst,
+	    pixel_aoc_config.aoc_log_replies ? "printed" : "counted only");
 
-	if (IS_ERR(kthread_run(log_thread, NULL, "pixel_audio_aoc_log"))) {
+	if (IS_ERR(kthread_run(log_thread, NULL, "pixel_aoc_aoc_log"))) {
 		LOG("FAILED: thread not started, the firmware log is not forwarded");
 		put_device(&dev->dev);
 		_log.dev = NULL;
@@ -503,7 +503,7 @@ void pixel_audio_aoc_log_start(void)
 }
 
 
-void pixel_audio_aoc_log_drain(unsigned max_lines, bool settle)
+void pixel_aoc_aoc_log_drain(unsigned max_lines, bool settle)
 {
 	unsigned long const printed = _log.printed;
 	unsigned            ticks   = 0;
@@ -526,7 +526,7 @@ void pixel_audio_aoc_log_drain(unsigned max_lines, bool settle)
 }
 
 
-void pixel_audio_aoc_log_quiet(bool quiet)
+void pixel_aoc_aoc_log_quiet(bool quiet)
 {
 	if (!_log.dev || _log.quiet == quiet)
 		return;
@@ -541,7 +541,7 @@ void pixel_audio_aoc_log_quiet(bool quiet)
 	 * a config, a stream start): it gets a whole burst, whatever the
 	 * firmware's boot log and the errors of the quiet phase have used up
 	 */
-	_log.tokens   = (long)pixel_audio_config.aoc_log_burst * HZ;
+	_log.tokens   = (long)pixel_aoc_config.aoc_log_burst * HZ;
 	_log.refilled = jiffies;
 
 	LOG("end of the quiet phase: %lu lines not printed in quiet phases so "

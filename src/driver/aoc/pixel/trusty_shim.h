@@ -20,8 +20,8 @@
  * SPDX-License-Identifier: MIT
  */
 
-#ifndef _PIXEL_AUDIO__TRUSTY_SHIM_H_
-#define _PIXEL_AUDIO__TRUSTY_SHIM_H_
+#ifndef _PIXEL_AOC__TRUSTY_SHIM_H_
+#define _PIXEL_AOC__TRUSTY_SHIM_H_
 
 #include <linux/types.h>
 
@@ -35,8 +35,8 @@ static inline void local_daif_restore(unsigned long flags) { }
 
 struct page;
 
-struct page *pixel_audio_phys_to_page(phys_addr_t phys);
+struct page *pixel_aoc_phys_to_page(phys_addr_t phys);
 
-#define phys_to_page(phys) pixel_audio_phys_to_page(phys)
+#define phys_to_page(phys) pixel_aoc_phys_to_page(phys)
 
-#endif /* _PIXEL_AUDIO__TRUSTY_SHIM_H_ */
+#endif /* _PIXEL_AOC__TRUSTY_SHIM_H_ */

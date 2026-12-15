@@ -5,24 +5,13 @@
  * \author Ivan Loskutov
  * \date   2026-10-29
  *
- * The tree describes what the audio driver needs: the Trusty client, the
- * non-secure mailbox of the security chip (GSA) and the register range of
- * the GSA's S2MPU, the always-on compute (AoC) with its SysMMU, IOMMU
- * group, DRAM and three mailboxes, the AoC's sound card with its ALSA
- * platforms and routing component, the SPI controller of USI7 with the two
+ * The tree describes what the audio driver needs: the AoC's sound card
+ * with its ALSA platforms and routing component, the SPI controller of USI7 with the two
  * CS35L41 speaker amplifiers, the GPIO banks of the amplifiers' chip
  * selects, resets, and interrupts, and the interrupt controller. The values
  * are those of the vendor's device tree for the phone (gs201-panther), with
  * these changes:
  *
- * - Trusty keeps only its 'virtio' child. The component has no driver for
- *   the 'irq' and 'log' children and uses none of the DMA heaps.
- * - The GSA node is without its GSC child and without its 's2mpu'
- *   reference, which only pKVM uses.
- * - The AoC node has the additional property 'skip-monitor-online-reset':
- *   the AoC is not restarted when it does not answer within 5 seconds.
- * - The AoC node is without its pin-control states: the component has no
- *   pin controller for them.
  * - The SPI controller runs in CPU mode (FIFO): 'dma-names' is left out
  *   ('dmas' and 'dma-mode' are absent in the vendor's tree already).
  * - The SPI controller and the amplifiers are without their clocks, the
@@ -43,23 +32,17 @@
  *   card would never register.
  * - The aliases name SPI7 only.
  *
- * The AoC's SysMMU has no driver in the component, but its node must stay
- * enabled: the AoC driver reads the node through 'iommus', and disabled
- * nodes are not unflattened.
- *
  * Nodes that the nodes above reference, but that no driver of the
  * component reads, are kept only as far as the references need them: the
- * two PMICs named by the first AoC mailbox ('main-pmic', 'sub-pmic') with
- * the three regulators that supply the AoC's sensors and the amplifiers,
- * the amplifiers' fixed dummy supply,
+ * two PMICs with the regulator that supplies the amplifiers, the
+ * amplifiers' fixed dummy supply,
  * and the I2C controller of USI7 with the CS40L26 and its codec node, which
  * the sound card's clock list names. The regulators and the codec node keep
  * their properties, the PMICs, the I2C controller, and the CS40L26 keep only
  * compatible, reg, and status. The four regulators are disabled: they
  * have no driver here (the platform driver switches the rails, the
  * regulator calls of the drivers are stubs), and a supply without a device
- * made the driver core defer the probe of the AoC and of the amplifiers
- * forever. A disabled node is not unflattened, so the supply references
+ * made the driver core defer the probe of the amplifiers forever. A disabled node is not unflattened, so the supply references
  * lead nowhere. Left out are the other reserved-memory regions, the other
  * GPIO banks, all pin states, and all nodes of the vendor's tree that
  * nothing of the above references.
@@ -79,26 +62,6 @@
 	/* the SPI driver takes the controller's number from the alias */
 	aliases {
 		spi7 = &spi_7;
-	};
-
-	reserved-memory {
-		#address-cells = <2>;
-		#size-cells = <1>;
-		ranges;
-
-		/* the AoC DRAM, the only region the component uses */
-		aoc_reserve: aoc@94000000 {
-			reg = <0 0x94000000 0x3000000>;
-			no-map;
-		};
-	};
-
-	trusty {
-		compatible = "android,trusty-smc-v1";
-
-		virtio {
-			compatible = "android,trusty-virtio-v1";
-		};
 	};
 
 	pinctrl@180E0000 {
@@ -189,120 +152,6 @@
 			interrupt-controller;
 			#interrupt-cells = <3>;
 		};
-	};
-
-	iommu_group_aoc: iommu_group_aoc {
-		compatible = "samsung,sysmmu-group";
-	};
-
-	/* no driver, but must stay enabled (see above) */
-	sysmmu_asoc: sysmmu@1A090000 {
-		compatible = "samsung,sysmmu-v8";
-		reg = <0 0x1a090000 0x10000>;
-		interrupts = <0 0x76 4>,
-		             <0 0x77 4>;
-		qos = <0x0f>;
-		sysmmu,secure-irq;
-		sysmmu,secure_base = <0x1a0a0000>;
-		port-name = "ASOC";
-		#iommu-cells = <0>;
-		sysmmu,default_tlb = <0x0a>;
-		sysmmu,tlb_property = <1 0x0a 0x300 0x300010>,
-		                      <2 0x0a 0x300 0x3c0008>,
-		                      <3 0x0a 0x300 0x3c000c>,
-		                      <4 0x0a 0x300 0x3c0000>;
-	};
-
-	mbox_aoc: mbox@176a0000 {
-		acpm-ipc-channel = <2>;
-		sub-pmic = <&s2mpg13>;
-		main-pmic = <&s2mpg12>;
-		compatible = "google,mailbox-whitechapel";
-		#address-cells = <2>;
-		#size-cells = <1>;
-		reg = <0 0x18300000 0x1000>;
-		interrupts = <0 0x4b 4>;
-		mbox-name = "aoc2ap";
-		#mbox-cells = <1>;
-		wc-mbox-non-wake-channels = <0x7000>;
-	};
-
-	mbox_aoc_f1: mbox@18320000 {
-		compatible = "google,mailbox-whitechapel";
-		#address-cells = <2>;
-		#size-cells = <1>;
-		reg = <0 0x18320000 0x1000>;
-		interrupts = <0 0x4c 4>;
-		mbox-name = "aoc_f1_ap";
-		#mbox-cells = <1>;
-		wc-mbox-non-wake-channels = <0xf000>;
-	};
-
-	mbox_aoc_p6: mbox@18340000 {
-		compatible = "google,mailbox-whitechapel";
-		#address-cells = <2>;
-		#size-cells = <1>;
-		reg = <0 0x18340000 0x1000>;
-		interrupts = <0 0x4d 4>;
-		mbox-name = "aoc_p6_ap";
-		#mbox-cells = <1>;
-		wc-mbox-non-wake-channels = <0xf000>;
-	};
-
-	aoc@19000000 {
-		aoc-board-rev = <0x10000>;
-		aoc-board-id = <0x30401>;
-		aoc-board-cfg = "P10";
-		sensor_power_list = "sensor_1v8", "sensor_3v3";
-		sensor_3v3-supply = <&s2mpg13_ldo5>;
-		sensor_1v8-supply = <&s2mpg13_ldo7>;
-		compatible = "google,aoc";
-		reg = <0 0x19000000 0x1000000>,
-		      <0 0x181d0000 0x1000>,
-		      <0 0x1a0b0000 0x1000>,
-		      <0 0x1a060000 0x5000>;
-		reg-names = "blk_aoc", "aoc_req", "aoc_s2mpu", "ssmt_aoc";
-		interrupts = <0 0x74 4>;
-		interrupt-names = "watchdog";
-		gsa-enabled = "true";
-		iommus = <&sysmmu_asoc>;
-		memory-region = <&aoc_reserve>;
-		samsung,iommu-group = <&iommu_group_aoc>;
-		mbox-channels = <0x30>;
-		mbox-names = "aoc2ap", "aoc_f1_ap";
-		mboxes = <&mbox_aoc 0>, <&mbox_aoc 1>, <&mbox_aoc 2>,
-		         <&mbox_aoc 3>, <&mbox_aoc 4>, <&mbox_aoc 5>,
-		         <&mbox_aoc 6>, <&mbox_aoc 7>, <&mbox_aoc 8>,
-		         <&mbox_aoc 9>, <&mbox_aoc 10>, <&mbox_aoc 11>,
-		         <&mbox_aoc 12>, <&mbox_aoc 13>, <&mbox_aoc 14>,
-		         <&mbox_aoc 15>, <&mbox_aoc_f1 0>, <&mbox_aoc_f1 1>,
-		         <&mbox_aoc_f1 2>, <&mbox_aoc_f1 3>, <&mbox_aoc_f1 4>,
-		         <&mbox_aoc_f1 5>, <&mbox_aoc_f1 6>, <&mbox_aoc_f1 7>,
-		         <&mbox_aoc_f1 8>, <&mbox_aoc_f1 9>, <&mbox_aoc_f1 10>,
-		         <&mbox_aoc_f1 11>, <&mbox_aoc_f1 12>, <&mbox_aoc_f1 13>,
-		         <&mbox_aoc_f1 14>, <&mbox_aoc_f1 15>, <&mbox_aoc_p6 0>,
-		         <&mbox_aoc_p6 1>, <&mbox_aoc_p6 2>, <&mbox_aoc_p6 3>,
-		         <&mbox_aoc_p6 4>, <&mbox_aoc_p6 5>, <&mbox_aoc_p6 6>,
-		         <&mbox_aoc_p6 7>, <&mbox_aoc_p6 8>, <&mbox_aoc_p6 9>,
-		         <&mbox_aoc_p6 10>, <&mbox_aoc_p6 11>, <&mbox_aoc_p6 12>,
-		         <&mbox_aoc_p6 13>, <&mbox_aoc_p6 14>, <&mbox_aoc_p6 15>;
-		acpm-ipc-channel = <0x0d>;
-		force-vnom = <0>;
-		gsa-device = <&gsa>;
-		pcu-base = <0xa00000>;
-		gpio-base = <0xd70000>;
-		pcu-db-set-offset = <0xd004>;
-		pcu-db-clr-offset = <0xd008>;
-		cp-aperture-start-offset = <0x7fdf80>;
-		cp-aperture-end-offset = <0x7fffff>;
-		clock-divider = <1>;
-		channel-max-pending-msgs = <0x80>;
-		block-channel-threshold = <0x40>;
-		notify-on-state-transition = "true";
-		hotword-supported = "true";
-		chre-supported = "true";
-		/* not in the vendor's tree */
-		skip-monitor-online-reset;
 	};
 
 	V_SYS_dummy: cs35l41_dummy_regulator@0 {
@@ -1303,14 +1152,6 @@
 		};
 	};
 
-	gsa: gsa-ns {
-		compatible = "google,gs101-gsa-v1";
-		#address-cells = <2>;
-		#size-cells = <1>;
-		reg = <0 0x17c90000 0x1000>;
-		interrupts = <0 0x16b 4>;
-	};
-
 	/* reduced to the path of the CS40L26 codec (see above) */
 	hsi2c@10970000 {
 		compatible = "samsung,exynos5-hsi2c";
@@ -1410,13 +1251,6 @@
 				cirrus,gpio-src-select = <5>;
 			};
 		};
-	};
-
-	s2mpu_gsa@17c60000 {
-		compatible = "google,s2mpu";
-		reg = <0 0x17c60000 0x10000>;
-		interrupts = <0 0x16e 4>;
-		off-at-boot;
 	};
 
 	gic: interrupt-controller@10400000 {

@@ -57,6 +57,8 @@ static const char * lx_emul_initcall_order[] = {
 	"__initcall_mipi_dsi_bus_init2",
 	"__initcall_spi_init2",
 	"__initcall_pixel_audio_hold_devices2",
+	"__initcall_pixel_aoc_hold_devices2",
+	"__initcall_aoc_client_bus_init2",
 	"__initcall_reserve_memblock_reserved_regions3",
 	"__initcall_vdso_init3",
 	"__initcall_adjust_protection_map3",

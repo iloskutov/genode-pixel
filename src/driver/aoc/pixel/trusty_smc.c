@@ -9,7 +9,7 @@
  *
  * - trusty_smc8 (vendor: trusty-smc-arm64.S, a plain 'smc #0'): issued
  *   through core's system-control interface (arm_smccc_smc ->
- *   pixel_audio_smc in main.cc).
+ *   pixel_aoc_smc in main.cc).
  * - The forwarded-interrupt driver (vendor: trusty-irq.c): Trusty asks the
  *   non-secure side to enter it by raising SGIs/doorbell interrupts, which
  *   never reach a Genode component. One kernel thread signals the NOP worker
@@ -42,7 +42,7 @@
 #include <trusty-smc.h>
 #include <trusty-sched-share-api.h>
 
-#include "pixel_audio.h"
+#include "pixel_aoc.h"
 
 
 /*********
@@ -61,7 +61,7 @@ void __arm_smccc_smc(unsigned long a0, unsigned long a1, unsigned long a2,
 	unsigned long const a[8] = { a0, a1, a2, a3, a4, a5, a6, a7 };
 	unsigned long r[4] = { };
 
-	pixel_audio_smc(a, r);
+	pixel_aoc_smc(a, r);
 
 	if (res) {
 		res->a0 = r[0];
@@ -113,14 +113,14 @@ static int (*_cpuhp_teardown)(unsigned int cpu, struct hlist_node *node);
 #define TRUSTY_CPUHP_SLOT CPUHP_AP_ONLINE_DYN
 
 
-int pixel_audio_cpuhp_setup_state(enum cpuhp_state state, const char *name,
+int pixel_aoc_cpuhp_setup_state(enum cpuhp_state state, const char *name,
                                   bool invoke,
                                   int (*startup)(unsigned int cpu),
                                   int (*teardown)(unsigned int cpu),
                                   bool multi_instance)
 {
 	if (!multi_instance || state != CPUHP_AP_ONLINE_DYN || _cpuhp_startup) {
-		printk("pixel_audio: unexpected hotplug state %d (%s)\n", state, name);
+		printk("pixel_aoc: unexpected hotplug state %d (%s)\n", state, name);
 		return -EINVAL;
 	}
 
@@ -131,14 +131,14 @@ int pixel_audio_cpuhp_setup_state(enum cpuhp_state state, const char *name,
 }
 
 
-void pixel_audio_cpuhp_remove_state(enum cpuhp_state state, bool invoke)
+void pixel_aoc_cpuhp_remove_state(enum cpuhp_state state, bool invoke)
 {
 	_cpuhp_startup  = NULL;
 	_cpuhp_teardown = NULL;
 }
 
 
-int pixel_audio_cpuhp_state_add_instance(enum cpuhp_state state,
+int pixel_aoc_cpuhp_state_add_instance(enum cpuhp_state state,
                                          struct hlist_node *node, bool invoke)
 {
 	if (state != TRUSTY_CPUHP_SLOT || !_cpuhp_startup)
@@ -148,7 +148,7 @@ int pixel_audio_cpuhp_state_add_instance(enum cpuhp_state state,
 }
 
 
-int pixel_audio_cpuhp_state_remove_instance(enum cpuhp_state state,
+int pixel_aoc_cpuhp_state_remove_instance(enum cpuhp_state state,
                                             struct hlist_node *node,
                                             bool invoke)
 {
@@ -181,7 +181,7 @@ static int trusty_poll_thread(void *arg)
 	struct device *trusty_dev = arg;
 
 	for (;;) {
-		msleep(pixel_audio_config.nop_poll_ms);
+		msleep(pixel_aoc_config.nop_poll_ms);
 
 		trusty_enqueue_nop(trusty_dev, NULL);
 		_poll_count++;
@@ -190,13 +190,13 @@ static int trusty_poll_thread(void *arg)
 }
 
 
-int pixel_audio_trusty_poll_start(struct device *trusty_dev)
+int pixel_aoc_trusty_poll_start(struct device *trusty_dev)
 {
 	if (_poll_task)
 		return 0;
 
-	if (!pixel_audio_config.nop_poll_ms) {
-		printk("pixel_audio: Trusty NOP poller disabled by config "
+	if (!pixel_aoc_config.nop_poll_ms) {
+		printk("pixel_aoc: Trusty NOP poller disabled by config "
 		       "(nop_poll_ms=0): Trusty runs only while a call is "
 		       "in progress\n");
 		return 0;
@@ -212,7 +212,7 @@ int pixel_audio_trusty_poll_start(struct device *trusty_dev)
 }
 
 
-unsigned long pixel_audio_trusty_poll_count(void) { return _poll_count; }
+unsigned long pixel_aoc_trusty_poll_count(void) { return _poll_count; }
 
 
 /*********************
@@ -240,7 +240,7 @@ void trusty_register_sched_share(struct device *device,
                                  struct trusty_sched_share_state *state)
 {
 	dev_info(device, "scheduler-share page not registered (stubbed, "
-	         "pixel_audio)\n");
+	         "pixel_aoc)\n");
 }
 
 
@@ -273,7 +273,7 @@ void trusty_set_actual_nice(unsigned int cpu_num,
  * addresses, the page is the one associated with the buffer's virtual
  * address.
  */
-struct page *pixel_audio_phys_to_page(phys_addr_t phys)
+struct page *pixel_aoc_phys_to_page(phys_addr_t phys)
 {
 	unsigned long const virt = lx_emul_mem_virt_addr((void *)phys);
 

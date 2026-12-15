@@ -31,7 +31,6 @@ drivers/gpio/gpiolib-legacy.c
 drivers/gpio/gpiolib-of.c
 drivers/gpio/gpiolib.c
 drivers/irqchip/irqchip.c
-drivers/mailbox/mailbox.c
 drivers/of/address.c
 drivers/of/base.c
 drivers/of/device.c
@@ -41,9 +40,6 @@ drivers/of/irq.c
 drivers/of/platform.c
 drivers/of/property.c
 drivers/spi/spi.c
-drivers/virtio/virtio.c
-drivers/virtio/virtio_anchor.c
-drivers/virtio/virtio_ring.c
 kernel/irq/chip.c
 kernel/irq/devres.c
 kernel/irq/handle.c

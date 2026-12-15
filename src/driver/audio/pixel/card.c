@@ -274,22 +274,6 @@ static struct
 } _card = { .playback_pcm = -1, .capture_pcm = -1 };
 
 
-/*
- * Scheduling point for the forwarding of the AoC firmware log (aoc_log.c):
- * the vendor code does not sleep while it waits for the reply of an AoC
- * command, so the log thread runs only where the card code sleeps. Not
- * while a session-backed PCM streams: its periods must not wait for the
- * serial line, the log thread gets its turn whenever the card task sleeps.
- */
-static void aoc_log_point(unsigned max_lines)
-{
-	if (_card.playback || _card.capture)
-		return;
-
-	pixel_audio_aoc_log_drain(max_lines, true);
-}
-
-
 /************
  ** Events **
  ************/
@@ -468,10 +452,6 @@ static void ctl_read_once(struct ctl *ctl)
 	v->id.numid = ctl->info.id.numid;
 
 	ctl->read_error = handle_ioctl(_card.ctl_handle, SNDRV_CTL_IOCTL_ELEM_READ, v);
-
-	/* what the firmware said about the commands of the reads so far */
-	if (!_card.playback && !_card.capture)
-		pixel_audio_aoc_log_drain(8, false);
 
 	if (ctl->read_error) {
 		_card.read_failed++;
@@ -811,9 +791,6 @@ static unsigned apply_group(struct pixel_audio_write const *w, unsigned avail,
 	if (pixel_audio_config.verbose)
 		LOG("%s: \"%s\" = %s", reason, w->name, text);
 
-	/* the firmware's lines about this write follow it in the log */
-	aoc_log_point(8);
-
 	if (!ctl->values)
 		ctl->values = kcalloc(count, sizeof(*vals), GFP_KERNEL);
 	if (ctl->values)
@@ -1050,8 +1027,6 @@ static void stream_hold(unsigned pcm, int capture)
 
 	LOG("config: stream PCM %u (%s) open and prepared", pcm,
 	    capture ? "capture" : "playback");
-
-	aoc_log_point(32);
 }
 
 
@@ -1193,7 +1168,6 @@ static int tuning_send(struct tuning const *t)
 	    ((struct CMD_HDR const *)reply)->reply, n);
 out:
 	kfree(reply);
-	aoc_log_point(8);
 	return result;
 }
 
@@ -1347,8 +1321,6 @@ static void voice_tuning_upload(char const *route, unsigned volume)
 release:
 	for (i = 0; i < VOICE_TUNING_BLOCKS; i++)
 		release_firmware(fw[i]);
-
-	aoc_log_point(40);
 }
 
 
@@ -1652,14 +1624,6 @@ static void capture_open(void)
 		    "routed to the PCM)", _card.capture_pcm, err);
 		return;
 	}
-
-	/*
-	 * The prepare has sent the record parameters, the microphone list and
-	 * the start of the microphone input: what the firmware said about them
-	 * is printed before the stream starts (nothing waits for samples yet)
-	 */
-	if (!_card.playback)
-		pixel_audio_aoc_log_drain(32, true);
 
 	/* period events of this file wake the card task */
 	if (_card.capture->file.f_op->fasync)
@@ -2283,18 +2247,7 @@ int pixel_audio_stage_mixer(void)
 		return err ? err : -ENODEV;
 	}
 
-	/*
-	 * The firmware logs every command of the control reads. First let
-	 * the log thread print what is left of the firmware's boot log, then
-	 * keep the routine lines of the reads out of the log.
-	 */
-	pixel_audio_aoc_log_drain(400, false);
-	pixel_audio_aoc_log_quiet(true);
-
 	err = mixer_refresh();
-
-	pixel_audio_aoc_log_drain(64, true);
-	pixel_audio_aoc_log_quiet(false);
 
 	if (err < 0) {
 		LOG("stage mixer FAILED: listing the controls: %d", err);

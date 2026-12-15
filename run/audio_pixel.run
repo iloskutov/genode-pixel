@@ -1,15 +1,18 @@
 #
 # Audio driver for the Google Pixel 7
 #
-# The driver 'pixel_audio' starts the AoC DSP through Trusty and the
-# security chip, registers the AoC's sound card with its two CS35L41
-# speaker amplifiers on SPI7, and plays what 'record_play_mixer' mixes on
-# the loudspeakers: a sine tone of 'waveform_player', or the WAV file named
-# by the environment variable WAV, which 'test-audio_play' plays in a loop.
-# The bring-up runs in stages, each logs one line "pixel_audio: stage <name>
-# ok: ..." or "... FAILED: ...". The test succeeded when all stages (smc, gsa,
-# tipc, load, start, amp, card, mixer, play) log "ok", the log shows
-# "config 1 applied" and "playback: PCM <n> running", and the sound is audible.
+# The AoC driver 'pixel_aoc' starts the AoC DSP through Trusty and the
+# security chip and hands its audio services to the audio driver through an
+# Aoc session. The audio driver 'pixel_audio' registers the AoC's sound card
+# with its two CS35L41 speaker amplifiers on SPI7, and plays what
+# 'record_play_mixer' mixes on the loudspeakers: a sine tone of
+# 'waveform_player', or the WAV file named by the environment variable WAV,
+# which 'test-audio_play' plays in a loop. Both bring-ups run in stages,
+# each logs one line "pixel_aoc: stage <name> ok: ..." or "pixel_audio:
+# stage <name> ok: ...", or "... FAILED: ...". The test succeeded when all
+# stages (pixel_aoc: smc, gsa, tipc, load, start; pixel_audio: aoc, amp,
+# card, mixer, play) log "ok", the log shows "config 1 applied" and
+# "playback: PCM <n> running", and the sound is audible.
 #
 # The driver is configured for media on the loudspeakers without the
 # amplifiers' DSP (no speaker protection): keep the volume low.
@@ -72,6 +75,7 @@ set build_components {
 	core init lib/ld timer
 	driver/platform/gs201
 	driver/pin/gs201
+	driver/aoc/pixel
 	driver/audio/pixel
 	server/report_rom
 	server/record_play_mixer
@@ -87,12 +91,13 @@ create_boot_directory
 
 
 #
-# Firmware ROMs and the config of the driver
+# Firmware ROMs and the configs of the drivers
 #
-set firmware { aoc.bin cs35l41-dsp1-spk-prot.wmfw cs35l41-dsp1-spk-prot.bin
-               R-cs35l41-dsp1-spk-prot.bin }
+set aoc_firmware   { aoc.bin }
+set audio_firmware { cs35l41-dsp1-spk-prot.wmfw cs35l41-dsp1-spk-prot.bin
+                     R-cs35l41-dsp1-spk-prot.bin }
 
-exec tar xf $audio_fw -C [run_dir]/genode {*}$firmware
+exec tar xf $audio_fw -C [run_dir]/genode {*}$aoc_firmware {*}$audio_firmware
 exec tar xf $audio_fw -C [run_dir] mixer_paths.xml
 
 exec [installed_command python3] -I \
@@ -100,13 +105,28 @@ exec [installed_command python3] -I \
 	--gain $gain -o [run_dir]/genode/audio_config [run_dir]/mixer_paths.xml
 
 # the exact size of a firmware image: a ROM dataspace is page-rounded
-set settings "settings\n"
-foreach name $firmware {
-	append settings "+ firmware $name | size: [file size [run_dir]/genode/$name]\n" }
-append settings "-\n"
+proc install_settings { rom firmware } {
+	set settings "settings\n"
+	foreach name $firmware {
+		append settings "+ firmware $name | size: [file size [run_dir]/genode/$name]\n" }
+	append settings "-\n"
 
-set fd [open [run_dir]/genode/audio_settings w]
-puts -nonewline $fd $settings
+	set fd [open [run_dir]/genode/$rom w]
+	puts -nonewline $fd $settings
+	close $fd
+}
+
+install_settings aoc_settings   $aoc_firmware
+install_settings audio_settings $audio_firmware
+
+# the services of the AoC that the sound card (aoc_alsa) binds
+set fd [open [run_dir]/genode/aoc_config w]
+puts $fd {config
++ policy | label_prefix: pixel_audio
+  + service | prefix: audio_
+  + service | name: ultrasonic_capture
+  + service | name: decoder_eof
+-}
 close $fd
 
 if {$wav ne ""} {
@@ -120,15 +140,19 @@ if {$wav ne ""} {
 
 
 #
-# Platform devices and pins of the driver. The boot loader leaves the S2MPU
-# of the security chip without access, the driver opens it for the
+# Platform devices and pins of the drivers. The boot loader leaves the S2MPU
+# of the security chip without access, the AoC driver opens it for the
 # authentication of the AoC firmware.
 #
-set audio_devices { gsa s2mpu_gsa aoc aoc_mbox0 aoc_mbox1 aoc_mbox2 spi7 }
+proc device_lines { devices } {
+	set lines ""
+	foreach device $devices {
+		append lines "      + device $device\n" }
+	return $lines
+}
 
-set platform_audio_devices ""
-foreach device $audio_devices {
-	append platform_audio_devices "      + device $device\n" }
+set platform_aoc_devices   [device_lines { gsa s2mpu_gsa aoc aoc_mbox0 aoc_mbox1 aoc_mbox2 }]
+set platform_audio_devices [device_lines { spi7 }]
 
 set player [expr {$wav eq "" ? "waveform_player" : "test-audio_play"}]
 
@@ -208,6 +232,8 @@ config
       + device gpio_far_alive
       + device gpio_peric0
       + device gpio_peric1
+    + policy | label_prefix: pixel_aoc | info: yes
+} $platform_aoc_devices {
     + policy | label_prefix: pixel_audio | info: yes
 } $platform_audio_devices {
   + route
@@ -240,10 +266,21 @@ config
     + service Platform | + child platform
     + any-service      | + parent
 } $play_starts {
-+ start pixel_audio | caps: 600 | ram: 96M | managing_system: yes
++ start pixel_aoc | caps: 600 | ram: 96M | managing_system: yes
   . managing_system: SMCs to Trusty through core's system control. No
   . affinity: a standard call and its restart must reach Trusty from the
   . same CPU.
+  + provides | + service Aoc
+  + route
+    + service ROM | label: dtb      | + parent | label: pixel_aoc-google_pixel7.dtb
+    + service ROM | label: settings | + parent | label: aoc_settings
+    + service ROM | label: config   | + parent | label: aoc_config
+    + service Platform | + child platform
+    + service Dma      | + child platform
+    + service Timer    | + child timer
+    + any-service      | + parent
+
++ start pixel_audio | caps: 600 | ram: 96M
   + route
     + service ROM | label: dtb      | + parent | label: pixel_audio-google_pixel7.dtb
     + service ROM | label: settings | + parent | label: audio_settings
@@ -257,6 +294,7 @@ config
     + service Timer       | + child timer
     + service Record      | + child mixer
     + service Play        | + child mixer
+    + service Aoc         | + child pixel_aoc
     + any-service         | + parent
 -
 }

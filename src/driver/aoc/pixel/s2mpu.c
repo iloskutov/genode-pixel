@@ -35,7 +35,7 @@
 #include <linux/of.h>
 #include <linux/of_address.h>
 
-#define S2LOG(fmt, ...) printk("pixel_audio: s2mpu: " fmt "\n", ##__VA_ARGS__)
+#define S2LOG(fmt, ...) printk("pixel_aoc: s2mpu: " fmt "\n", ##__VA_ARGS__)
 
 /***************
  ** Registers **
@@ -133,14 +133,14 @@ static bool mapped(void)
 	if (_base)
 		return true;
 
-	np = of_find_node_by_path(PIXEL_AUDIO_DT_S2MPU);
+	np = of_find_node_by_path(PIXEL_AOC_DT_S2MPU);
 	if (!np) {
-		S2LOG("device-tree node %s missing", PIXEL_AUDIO_DT_S2MPU);
+		S2LOG("device-tree node %s missing", PIXEL_AOC_DT_S2MPU);
 		return false;
 	}
 
 	if (of_address_to_resource(np, 0, &res)) {
-		S2LOG("device-tree node %s has no usable 'reg'", PIXEL_AUDIO_DT_S2MPU);
+		S2LOG("device-tree node %s has no usable 'reg'", PIXEL_AOC_DT_S2MPU);
 		of_node_put(np);
 		return false;
 	}
@@ -178,7 +178,7 @@ static bool version_is(u32 version)
  ** Faults **
  ************/
 
-void pixel_audio_s2mpu_faults(char const *when)
+void pixel_aoc_s2mpu_faults(char const *when)
 {
 	unsigned vid;
 	u32      status;
@@ -251,7 +251,7 @@ static int assign_contexts(void)
  * "SysMMU sync" device the hypervisor waits for after the invalidation is
  * not accessed (nothing is in flight: GSA transfers data only on request).
  */
-int pixel_audio_s2mpu_open(void)
+int pixel_aoc_s2mpu_open(void)
 {
 	unsigned vid, gb, bad = 0;
 	u32      ctrl0;

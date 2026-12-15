@@ -25,8 +25,8 @@
  * SPDX-License-Identifier: MIT
  */
 
-#ifndef _PIXEL_AUDIO__TRUSTY_MEM_SHIM_H_
-#define _PIXEL_AUDIO__TRUSTY_MEM_SHIM_H_
+#ifndef _PIXEL_AOC__TRUSTY_MEM_SHIM_H_
+#define _PIXEL_AOC__TRUSTY_MEM_SHIM_H_
 
 /* 0x000004000044ffff */
 asm(".macro mrs reg:req, sysreg:req\n"
@@ -35,4 +35,4 @@ asm(".macro mrs reg:req, sysreg:req\n"
     "	movk \\reg, #0x0400, lsl #32\n"
     ".endm\n");
 
-#endif /* _PIXEL_AUDIO__TRUSTY_MEM_SHIM_H_ */
+#endif /* _PIXEL_AOC__TRUSTY_MEM_SHIM_H_ */

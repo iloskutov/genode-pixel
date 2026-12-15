@@ -54,46 +54,6 @@ struct resource *__devm_request_region(struct device *dev,
 }
 
 
-/*
- * GSA log reader (gsa_log.c, not built): the log lives in a reserved-memory
- * region that the derived DTB does not reference ("log region not
- * configured" in the vendor code returns NULL as well)
- */
-struct gsa_log;
-struct gsa_log *gsa_log_init(struct platform_device *pdev);
-ssize_t gsa_log_read(struct gsa_log *log, bool intermediate, char *buf);
-
-struct gsa_log *gsa_log_init(struct platform_device *pdev) { return NULL; }
-ssize_t gsa_log_read(struct gsa_log *log, bool intermediate, char *buf) { return 0; }
-
-
-/*
- * dma-buf heaps of the AoC (ion_physical_heap.c, not built): three heaps
- * carved from the top of the AoC DRAM (sensor 4 MiB, audio playback 16 KiB,
- * audio capture 64 KiB) for buffers shared between user space and the AoC.
- * aoc.c only needs the creation to succeed: it derives the heap addresses
- * itself and passes them to the firmware. No heap is registered, nothing can
- * allocate from them (stage B decides whether aoc_alsa needs them).
- */
-#include <ion_physical_heap.h>
-
-struct dma_heap *ion_physical_heap_create(phys_addr_t base, size_t size,
-                                          size_t align, const char *name,
-                                          ion_physical_heap_allocate_callback alloc_cb,
-                                          ion_physical_heap_free_callback free_cb,
-                                          void *ctx)
-{
-	/* opaque to aoc.c, only compared against error pointers */
-	static char placeholder;
-
-	return (struct dma_heap *)&placeholder;
-}
-
-
-/*
- * Stage B: SPI7, amplifiers, ASoC
- */
-
 #include <linux/mfd/syscon.h>
 
 /*

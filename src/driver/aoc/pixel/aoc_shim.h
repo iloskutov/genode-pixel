@@ -22,8 +22,8 @@
  * SPDX-License-Identifier: MIT
  */
 
-#ifndef _PIXEL_AUDIO__AOC_SHIM_H_
-#define _PIXEL_AUDIO__AOC_SHIM_H_
+#ifndef _PIXEL_AOC__AOC_SHIM_H_
+#define _PIXEL_AOC__AOC_SHIM_H_
 
 /* as aoc.c, which defines it in front of its own includes */
 #define pr_fmt(fmt) "aoc: " fmt
@@ -34,34 +34,34 @@
 #include <linux/pm_wakeup.h>
 #include <linux/gsa/gsa_aoc.h>
 
-struct iommu_domain *pixel_audio_iommu_get_domain_for_dev(struct device *dev);
+struct iommu_domain *pixel_aoc_iommu_get_domain_for_dev(struct device *dev);
 
-int pixel_audio_iommu_register_device_fault_handler(struct device *dev,
+int pixel_aoc_iommu_register_device_fault_handler(struct device *dev,
                                                     iommu_dev_fault_handler_t handler,
                                                     void *data);
 
-void __iomem *pixel_audio_devm_ioremap_resource(struct device *dev,
+void __iomem *pixel_aoc_devm_ioremap_resource(struct device *dev,
                                                 const struct resource *res);
 
-void __iomem *pixel_audio_devm_ioremap_wc(struct device *dev,
+void __iomem *pixel_aoc_devm_ioremap_wc(struct device *dev,
                                           resource_size_t offset,
                                           resource_size_t size);
 
-struct wakeup_source *pixel_audio_wakeup_source_register(struct device *dev,
+struct wakeup_source *pixel_aoc_wakeup_source_register(struct device *dev,
                                                          const char *name);
 
-int pixel_audio_gsa_load_aoc_fw_image(struct device *gsa, dma_addr_t img_meta,
+int pixel_aoc_gsa_load_aoc_fw_image(struct device *gsa, dma_addr_t img_meta,
                                       phys_addr_t img_body);
 
-int pixel_audio_gsa_send_aoc_cmd(struct device *gsa, enum gsa_aoc_cmd cmd);
+int pixel_aoc_gsa_send_aoc_cmd(struct device *gsa, enum gsa_aoc_cmd cmd);
 
-#define iommu_get_domain_for_dev            pixel_audio_iommu_get_domain_for_dev
-#define iommu_register_device_fault_handler pixel_audio_iommu_register_device_fault_handler
-#define devm_ioremap_resource               pixel_audio_devm_ioremap_resource
-#define devm_ioremap_wc                     pixel_audio_devm_ioremap_wc
-#define wakeup_source_register              pixel_audio_wakeup_source_register
-#define gsa_load_aoc_fw_image               pixel_audio_gsa_load_aoc_fw_image
-#define gsa_send_aoc_cmd                    pixel_audio_gsa_send_aoc_cmd
+#define iommu_get_domain_for_dev            pixel_aoc_iommu_get_domain_for_dev
+#define iommu_register_device_fault_handler pixel_aoc_iommu_register_device_fault_handler
+#define devm_ioremap_resource               pixel_aoc_devm_ioremap_resource
+#define devm_ioremap_wc                     pixel_aoc_devm_ioremap_wc
+#define wakeup_source_register              pixel_aoc_wakeup_source_register
+#define gsa_load_aoc_fw_image               pixel_aoc_gsa_load_aoc_fw_image
+#define gsa_send_aoc_cmd                    pixel_aoc_gsa_send_aoc_cmd
 
 /*
  * aoc_watchdog() maps the AoC DRAM page-wise for a core dump. The code is
@@ -71,4 +71,4 @@ int pixel_audio_gsa_send_aoc_cmd(struct device *gsa, enum gsa_aoc_cmd cmd);
  */
 #define phys_to_page(phys) ((struct page *)NULL)
 
-#endif /* _PIXEL_AUDIO__AOC_SHIM_H_ */
+#endif /* _PIXEL_AOC__AOC_SHIM_H_ */
