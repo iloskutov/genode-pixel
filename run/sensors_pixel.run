@@ -16,14 +16,16 @@
 # 'pixel_aoc'.
 #
 # 'sensor_manager' is the HAL's client: it reads the sensor list over
-# ISensors and logs it.
+# ISensors, hands the HAL its event queue (FMQ), activates the
+# accelerometer and logs its latest event every 2 s.
 #
 # The test succeeded when the multi-HAL logs "usf_sensor_hal: Received
 # SENSOR_LIST of size <n>", "usf_sensor_hal: HAL initialized." and
 # "android_rt: addService android.hardware.sensors.ISensors/default", and
-# sensor_manager "sensor HAL: <n> sensors" with a line per sensor.
+# sensor_manager "sensor HAL: <n> sensors" with a line per sensor, then
+# "accelerometer: x .. y .. z .. m/s^2" with about 50 events a second.
 # Passed 2026-12-15 (the sub-HAL 42 sensors, the multi-HAL 36, as on the
-# phone's Android). There is no CHRE daemon: the sub-HAL's
+# phone's Android; at rest on the table z 9.70 m/s^2). There is no CHRE daemon: the sub-HAL's
 # CHRE client connects to /dev/socket/chre, a silent socket of
 # 'android_loader', and waits there instead of retrying every 4 s.
 #
