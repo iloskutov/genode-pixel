@@ -32,6 +32,8 @@
 #include <linux/io.h>
 #include <linux/iommu.h>
 #include <linux/pm_wakeup.h>
+#include <linux/sysfs.h>
+#include <linux/timekeeping.h>
 #include <linux/gsa/gsa_aoc.h>
 
 struct iommu_domain *pixel_aoc_iommu_get_domain_for_dev(struct device *dev);
@@ -55,6 +57,12 @@ int pixel_aoc_gsa_load_aoc_fw_image(struct device *gsa, dma_addr_t img_meta,
 
 int pixel_aoc_gsa_send_aoc_cmd(struct device *gsa, enum gsa_aoc_cmd cmd);
 
+/* acd.c: the sysfs attributes as nodes, the boot time of the clients */
+int pixel_aoc_acd_sysfs_create_groups(struct kobject *kobj,
+                                      const struct attribute_group **groups);
+
+ktime_t pixel_aoc_acd_ktime_get_boottime(void);
+
 #define iommu_get_domain_for_dev            pixel_aoc_iommu_get_domain_for_dev
 #define iommu_register_device_fault_handler pixel_aoc_iommu_register_device_fault_handler
 #define devm_ioremap_resource               pixel_aoc_devm_ioremap_resource
@@ -62,6 +70,8 @@ int pixel_aoc_gsa_send_aoc_cmd(struct device *gsa, enum gsa_aoc_cmd cmd);
 #define wakeup_source_register              pixel_aoc_wakeup_source_register
 #define gsa_load_aoc_fw_image               pixel_aoc_gsa_load_aoc_fw_image
 #define gsa_send_aoc_cmd                    pixel_aoc_gsa_send_aoc_cmd
+#define sysfs_create_groups                 pixel_aoc_acd_sysfs_create_groups
+#define ktime_get_boottime                  pixel_aoc_acd_ktime_get_boottime
 
 /*
  * aoc_watchdog() maps the AoC DRAM page-wise for a core dump. The code is

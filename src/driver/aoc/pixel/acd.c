@@ -9,6 +9,11 @@
  * The nodes are recorded when the driver registers them: register_chrdev
  * and device_create are renamed for aoc_channel_dev.c in target.mk.
  *
+ * The sysfs attributes of the AoC device (aoc.c), e.g.
+ * "aoc_clock_and_kernel_boottime", are read-only nodes under their names:
+ * sysfs_create_groups is renamed for aoc.c (aoc_shim.h), a read calls the
+ * attribute's show function as sysfs does.
+ *
  * Differences to Linux, all at the system-call boundary:
  *
  * - Each session is an open file of its own, so each gets a channel of
@@ -35,7 +40,10 @@
 #include <linux/mutex.h>
 #include <linux/poll.h>
 #include <linux/slab.h>
+#include <linux/sysfs.h>
 #include <linux/wait.h>
+
+#include <lx_emul/time.h>
 
 #include "acd.h"
 
@@ -51,6 +59,8 @@ struct acd_node
 	struct list_head list;
 	char             name[NAME_LEN];
 	dev_t            devt;
+	struct device           *dev;    /* sysfs attribute: its device */
+	struct device_attribute *attr;   /* sysfs attribute, else NULL   */
 };
 
 static LIST_HEAD(_nodes);
@@ -97,6 +107,41 @@ struct device *pixel_aoc_acd_device_create(struct class *class,
 	list_add_tail(&n->list, &_nodes);
 
 	return device_create(class, parent, devt, drvdata, "%s", n->name);
+}
+
+
+/* aoc_shim.h: the attributes of aoc.c, recorded as nodes */
+int pixel_aoc_acd_sysfs_create_groups(struct kobject *kobj,
+                                      struct attribute_group const **groups)
+{
+	struct device *dev = container_of(kobj, struct device, kobj);
+	unsigned g, a;
+
+	for (g = 0; groups && groups[g]; g++)
+		for (a = 0; groups[g]->attrs && groups[g]->attrs[a]; a++) {
+			struct acd_node *n = kzalloc(sizeof(*n), GFP_KERNEL);
+			if (!n)
+				return -ENOMEM;
+
+			strscpy(n->name, groups[g]->attrs[a]->name, sizeof(n->name));
+			n->dev  = dev;
+			n->attr = container_of(groups[g]->attrs[a], struct device_attribute, attr);
+			list_add_tail(&n->list, &_nodes);
+		}
+
+	return sysfs_create_groups(kobj, groups);
+}
+
+
+/*
+ * aoc_shim.h: the boot time that aoc.c pairs with the AoC clock
+ * (aoc_clock_and_kernel_boottime) is the time of the Genode timer, on
+ * which the libc's CLOCK_MONOTONIC of the clients is based, not the
+ * kernel's own boot time, which starts with this component
+ */
+ktime_t pixel_aoc_acd_ktime_get_boottime(void)
+{
+	return (ktime_t)lx_emul_time_counter() * NSEC_PER_USEC;
 }
 
 
@@ -174,7 +219,12 @@ static void file_queue_proc(struct file *file, struct wait_queue_head *head,
 
 static void file_update_ready(struct acd_file *f)
 {
-	__poll_t const mask = _fops->poll(&f->file, &f->pt);
+	__poll_t mask;
+
+	if (f->node->attr)   /* a sysfs attribute is always readable */
+		return;
+
+	mask = _fops->poll(&f->file, &f->pt);
 	unsigned ready = PIXEL_AOC_ACD_WRITABLE;
 
 	if (mask & (EPOLLIN | EPOLLRDNORM)) ready |= PIXEL_AOC_ACD_READABLE;
@@ -197,7 +247,7 @@ static void acd_open(struct pixel_aoc_acd_request *r)
 	struct acd_node *n = node_by_name(r->name);
 	struct acd_file *f;
 
-	if (!n || !_fops) {
+	if (!n || (!n->attr && !_fops)) {
 		r->result = -ENOENT;
 		return;
 	}
@@ -209,6 +259,14 @@ static void acd_open(struct pixel_aoc_acd_request *r)
 	}
 
 	f->node              = n;
+
+	if (n->attr) {
+		f->ready  = PIXEL_AOC_ACD_READABLE | PIXEL_AOC_ACD_WRITABLE;
+		r->file   = f;
+		r->result = 0;
+		return;
+	}
+
 	f->inode.i_rdev      = n->devt;
 	f->dentry.d_inode    = &f->inode;
 	f->file.f_path.dentry = &f->dentry;
@@ -236,6 +294,12 @@ static void acd_close(struct pixel_aoc_acd_request *r)
 {
 	struct acd_file *f = r->file;
 
+	if (f->node->attr) {
+		kfree(f);
+		r->result = 0;
+		return;
+	}
+
 	mutex_lock(&_files_lock);
 	list_del(&f->list);
 	mutex_unlock(&_files_lock);
@@ -249,9 +313,39 @@ static void acd_close(struct pixel_aoc_acd_request *r)
 }
 
 
+/* sysfs: the show function fills a page, a read takes it from the position */
+static void attr_read(struct pixel_aoc_acd_request *r, struct acd_file *f)
+{
+	char   *page = kzalloc(PAGE_SIZE, GFP_KERNEL);
+	ssize_t len;
+
+	if (!page) {
+		r->result = -ENOMEM;
+		return;
+	}
+
+	len = f->node->attr->show ? f->node->attr->show(f->node->dev, f->node->attr, page) : -EIO;
+	if (len < 0)
+		r->result = len;
+	else if (f->file.f_pos >= len)
+		r->result = 0;
+	else {
+		r->result = min_t(ssize_t, len - f->file.f_pos, r->len);
+		memcpy(r->buf, page + f->file.f_pos, r->result);
+		f->file.f_pos += r->result;
+	}
+	kfree(page);
+}
+
+
 static void acd_read(struct pixel_aoc_acd_request *r)
 {
 	struct acd_file *f = r->file;
+
+	if (f->node->attr) {
+		attr_read(r, f);
+		return;
+	}
 
 	f->file.f_flags |= O_NONBLOCK;
 	r->result = _fops->read(&f->file, r->buf, r->len, &f->file.f_pos);
@@ -268,6 +362,11 @@ static void acd_write(struct pixel_aoc_acd_request *r)
 {
 	struct acd_file *f = r->file;
 
+	if (f->node->attr) {   /* the attributes are served read-only */
+		r->result = -EACCES;
+		return;
+	}
+
 	r->result = _fops->write(&f->file, r->buf, r->len, &f->file.f_pos);
 }
 
@@ -279,7 +378,7 @@ static void acd_ioctl(struct pixel_aoc_acd_request *r)
 	/* a command with data gets the session buffer as its user pointer */
 	unsigned long const arg = _IOC_SIZE(r->cmd) ? (unsigned long)r->buf : r->arg;
 
-	r->result = _fops->unlocked_ioctl
+	r->result = (!f->node->attr && _fops->unlocked_ioctl)
 	          ? _fops->unlocked_ioctl(&f->file, r->cmd, arg) : -ENOTTY;
 }
 
@@ -383,7 +482,7 @@ void pixel_aoc_acd_start(void)
 	_ready_task = kthread_run(ready_task, NULL, "acd_ready");
 
 	list_for_each_entry(n, &_nodes, list)
-		printk("pixel_aoc: channel node %s\n", n->name);
+		printk("pixel_aoc: %s node %s\n", n->attr ? "attribute" : "channel", n->name);
 
 	pixel_aoc_acd_announce();
 }

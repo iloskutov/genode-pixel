@@ -87,6 +87,12 @@ read includes the 4 bytes of the channel index, as on Linux. A write
 blocks while the AoC's queue is full. The ioctl
 AOCC_IOCTL_ENABLE_SH_MEM_DOORBELL works as on Linux.
 
+The sysfs attributes of the AoC device are read-only nodes under their
+names, e.g. "aoc_clock_and_kernel_boottime", which libusf reads as
+/sys/devices/platform/19000000.aoc/aoc_clock_and_kernel_boottime. Its
+boot time is the time of the Genode timer, the base of the clients'
+CLOCK_MONOTONIC.
+
 The policies of the ROM 'config' name the nodes a client may open:
 
 ! config
