@@ -203,11 +203,13 @@ in_fastboot()
 	fi
 }
 
-# Android, not the adb of a Genode image (serial number G-genode)
+# Android over USB, not the adb of a Genode image (serial number G-genode)
+# and not a device connected over TCP (serial <address>:<port>, e.g. the
+# adb over WiFi of MüesliOS)
 in_adb()
 {
 	adb devices 2>/dev/null | awk -v want="${PHONE_SERIAL:-}" '
-		NR > 1 && $2 == "device" && $1 != "G-genode" && (want == "" || $1 == want) { found = 1 }
+		NR > 1 && $2 == "device" && $1 != "G-genode" && $1 !~ /:/ && (want == "" || $1 == want) { found = 1 }
 		END { exit !found }'
 }
 
