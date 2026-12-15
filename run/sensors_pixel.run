@@ -17,13 +17,15 @@
 #
 # 'sensor_manager' is the HAL's client: it reads the sensor list over
 # ISensors, hands the HAL its event queue (FMQ), activates the
-# accelerometer and logs its latest event every 2 s.
+# accelerometer and reports its latest value as channel 'motion', which
+# the report_rom logs.
 #
 # The test succeeded when the multi-HAL logs "usf_sensor_hal: Received
 # SENSOR_LIST of size <n>", "usf_sensor_hal: HAL initialized." and
 # "android_rt: addService android.hardware.sensors.ISensors/default", and
 # sensor_manager "sensor HAL: <n> sensors" with a line per sensor, then
-# "accelerometer: x .. y .. z .. m/s^2" with about 50 events a second.
+# "accelerometer: x .. y .. z .. m/s^2" with about 50 events a second, and
+# report_rom the reports "motion" of sensor_manager.
 # Passed 2026-12-15 (the sub-HAL 42 sensors, the multi-HAL 36, as on the
 # phone's Android; at rest on the table z 9.70 m/s^2). There is no CHRE daemon: the sub-HAL's
 # CHRE client connects to /dev/socket/chre, a silent socket of
@@ -65,7 +67,7 @@ foreach f [list $audio_fw $vendor_tar] {
 }
 
 build {
-	core init lib/ld timer
+	core init lib/ld timer server/report_rom
 	driver/platform/gs201
 	driver/aoc/pixel
 	lib/vfs lib/vfs_import lib/vfs_jitterentropy
@@ -137,6 +139,14 @@ config
 
 + start timer
   + provides | + service Timer
+  + route | + any-service | + parent
+
++ start report_rom | ram: 2M
+  . logs the channel 'motion' of sensor_manager
+  + provides
+    + service Report
+    + service ROM
+  + config | verbose: yes
   + route | + any-service | + parent
 
 + start platform | caps: 150 | ram: 4M | managing_system: yes
@@ -245,6 +255,7 @@ config
   + route
     + service Android_binder | + child sensors_hal
     + service Timer          | + child timer
+    + service Report         | + child report_rom
     + any-service            | + parent
 -
 }
