@@ -15,10 +15,15 @@
 # the AP by the sysfs attribute "aoc_clock_and_kernel_boottime" of
 # 'pixel_aoc'.
 #
+# 'sensor_manager' is the HAL's client: it reads the sensor list over
+# ISensors and logs it.
+#
 # The test succeeded when the multi-HAL logs "usf_sensor_hal: Received
 # SENSOR_LIST of size <n>", "usf_sensor_hal: HAL initialized." and
-# "android_rt: addService android.hardware.sensors.ISensors/default".
-# Passed 2026-12-15 (42 sensors). There is no CHRE daemon: the sub-HAL's
+# "android_rt: addService android.hardware.sensors.ISensors/default", and
+# sensor_manager "sensor HAL: <n> sensors" with a line per sensor.
+# Passed 2026-12-15 (the sub-HAL 42 sensors, the multi-HAL 36, as on the
+# phone's Android). There is no CHRE daemon: the sub-HAL's
 # CHRE client connects to /dev/socket/chre, a silent socket of
 # 'android_loader', and waits there instead of retrying every 4 s.
 #
@@ -28,12 +33,13 @@
 # 'contrib/pixel_sensors_vendor.tar'. The AoC firmware comes from the
 # archive AUDIO_FW, as for 'aoc_pixel'.
 #
-# 'android_loader', 'android_prop' and 'android_binder' come from the depot
+# 'android_loader', 'android_prop', 'android_binder' and 'sensor_manager' come from the depot
 # of this tree at the versions below (README of 'goa-packages'):
 #
 #   goa export -C android-launcher/android_prop
 #   goa export -C android-launcher/android_binder
 #   goa export -C android-launcher/android_loader
+#   goa export -C android-launcher/sensor_manager
 #
 #   make run/sensors_pixel KERNEL=hw BOARD=google_pixel7 [AOC_LOG=yes]
 #
@@ -68,7 +74,8 @@ create_boot_directory
 
 import_from_depot iloskutov_pixel7/src/android_loader/2026-11-14 \
                   iloskutov_pixel7/src/android_prop/2026-11-07 \
-                  iloskutov_pixel7/src/android_binder/2026-11-07
+                  iloskutov_pixel7/src/android_binder/2026-11-07 \
+                  iloskutov_pixel7/src/sensor_manager/2026-12-15
 
 exec tar xf $audio_fw -C [run_dir]/genode aoc.bin
 exec cp $vendor_tar [run_dir]/genode/android.tar
@@ -188,6 +195,7 @@ config
     + arg | value: /vendor/bin/hw/android.hardware.sensors-service.multihal
     + env | value: ANDROID_ROOT=/system
     + property_service
+    + export_binder
     + chardev | prefix: /dev/acd-
     + chardev | prefix: /sys/devices/platform/19000000.aoc/aoc_clock_and_kernel_boottime
     + silent_socket | path: /dev/socket/chre
@@ -225,6 +233,17 @@ config
     + service Timer            | + child timer
     + service Rtc              | + child platform
     + any-service              | + parent
+
++ start sensor_manager | caps: 200 | ram: 8M
+  + provides | + service Android_binder
+  + config
+    + sensor_hal
+    + vfs
+    + libc
+  + route
+    + service Android_binder | + child sensors_hal
+    + service Timer          | + child timer
+    + any-service            | + parent
 -
 }
 
