@@ -15,12 +15,23 @@
 # State (2026-12-14): the job runs for minutes with NMEA each second,
 # without a fix indoors (no satellite in view).
 #
+# gpsd takes the phone's motion into account: it waits for Android's
+# ISensorManager, which 'sensor_manager' of the phone's sensor stack
+# (sensor_stack.inc) serves, and enables sensors on an event queue of its
+# own. 'sensor_manager' logs gpsd's calls, "event queue <n> for callback
+# <id>", "enable sensor <handle>" and "first event of sensor <handle>". Its
+# channel 'motion' goes to a report_rom that does not log. State
+# (2026-12-15): gpsd asks for the default sensor of type 6 (pressure),
+# 0x10006, and creates its event queue, but enables no sensor indoors
+# without a fix.
+#
 # The files of the phone are not part of Genode. 'tool/collect_vendor_files gnss'
 # copies them from the product directory of the phone's LineageOS build
-# into 'contrib/pixel_gnss_vendor.tar'.
+# into 'contrib/pixel_gnss_vendor.tar', those of the sensors:
+# sensor_stack.inc.
 #
-# 'android_loader', 'android_prop', 'android_binder', 'modem_orchestrator'
-# and 'gnss_nmea' come
+# 'android_loader', 'android_prop', 'android_binder', 'modem_orchestrator',
+# 'gnss_nmea' and 'sensor_manager' come
 # from the depot of this tree at the versions below (README of
 # 'goa-packages'):
 #
@@ -29,9 +40,12 @@
 #   goa export -C android-launcher/android_loader
 #   goa export -C android-launcher/modem_orchestrator
 #   goa export -C android-launcher/gnss_nmea
+#   goa export -C android-launcher/sensor_manager
 #
 #   make run/gnss_pixel KERNEL=hw BOARD=google_pixel7
 #
+
+source [genode_dir]/repos/pixel/run/sensor_stack.inc
 
 assert {[have_board google_pixel7]}
 
@@ -42,26 +56,19 @@ if {![file isfile $vendor_tar]} {
 	exit 1
 }
 
-build {
-	core init lib/ld timer
-	driver/platform/gs201
-	driver/pin/gs201
-	server/vfs
-	lib/vfs lib/vfs_import lib/vfs_jitterentropy lib/vfs_pipe
-	lib/libc lib/libm lib/posix lib/stdcxx lib/sandbox
-	driver/gnss/bcm47765
-	server/report_rom
-}
+build [list core init lib/ld timer {*}[sensor_stack_targets] \
+            driver/pin/gs201 server/vfs lib/vfs_pipe lib/sandbox \
+            driver/gnss/bcm47765]
 
 create_boot_directory
 
-import_from_depot iloskutov_pixel7/src/android_loader/2026-11-14 \
-                  iloskutov_pixel7/src/android_prop/2026-11-07 \
-                  iloskutov_pixel7/src/android_binder/2026-11-07 \
+import_from_depot {*}[sensor_stack_archives] \
                   iloskutov_pixel7/src/modem_orchestrator/2026-11-07 \
                   iloskutov_pixel7/src/gnss_nmea/2026-12-14
 
 exec cp $vendor_tar [run_dir]/genode/android.tar
+
+sensor_stack_files
 
 #
 # The orchestrator's rules from the phone's init.gps.rc: lhd and gpsd as
@@ -130,6 +137,7 @@ config
       + device gpio_hsi2
     + policy | label_prefix: bcm47765_gnss | info: yes
       + device spi5
+} [sensor_stack_platform_policy] {
   + route
     + service Timer | + child timer
     + any-service   | + parent
@@ -208,6 +216,7 @@ config
   + config | permissive: no
     + policy | label: modem_orchestrator -> properties | watch: yes
       + allow | prefix:
+} [sensor_stack_prop_config] {
     + vfs | + dir data | + ram
     + libc | stdout: /dev/log | stderr: /dev/log
   + route
@@ -227,6 +236,7 @@ config
       + service Rtc
       + service Android_property
       + service Android_chardev
+      + service Android_binder
       + service File_system
     + template | service: lhd | caps: 400 | ram: 128M
       + loader
@@ -251,7 +261,6 @@ config
     + template | service: gpsd | caps: 400 | ram: 256M
       + loader
         + env | value: ANDROID_ROOT=/system
-        + undeclared_service | name: android.frameworks.sensorservice.ISensorManager/default
         + fifo | path: /data/vendor/gps/glgpsctrl
         + fifo | path: /data/vendor/gps/nmea_out
         + fifo | path: /data/vendor/gps/.pipe.gpsd_to_lhd.to_server
@@ -275,6 +284,7 @@ config
   + route
     + service Android_property | + child android_prop
     + service Android_chardev  | + child bcm47765_gnss
+    + service Android_binder   | + child sensor_manager
     + service File_system      | + child gps_vfs
     + service Timer            | + child timer
     + service Rtc              | + child platform
@@ -287,12 +297,23 @@ config
   + route
     + service File_system | + child gps_vfs
     + service Report      | + child report_rom
+    + service Timer       | + child timer
     + any-service         | + parent
 
 + start report_rom | caps: 100 | ram: 2M
   + provides | + service Report | + service ROM
   + config | verbose: yes
   + route | + any-service | + parent
+
++ start motion_rom | caps: 100 | ram: 2M
+  . the channel 'motion' of sensor_manager, not logged
+  + binary report_rom
+  + provides
+    + service Report
+    + service ROM
+  + config
+  + route | + any-service | + parent
+} [sensor_stack_start_nodes motion_rom] {
 -
 }
 
