@@ -18,8 +18,9 @@
 # The test succeeded when the multi-HAL logs "usf_sensor_hal: Received
 # SENSOR_LIST of size <n>", "usf_sensor_hal: HAL initialized." and
 # "android_rt: addService android.hardware.sensors.ISensors/default".
-# Passed 2026-12-15 (42 sensors). The sub-HAL's CHRE client finds no CHRE
-# daemon and retries its socket every 4 s ("socket(1, 5, 0) denied").
+# Passed 2026-12-15 (42 sensors). There is no CHRE daemon: the sub-HAL's
+# CHRE client connects to /dev/socket/chre, a silent socket of
+# 'android_loader', and waits there instead of retrying every 4 s.
 #
 # The files of the phone are not part of Genode.
 # 'tool/collect_vendor_files sensors' copies them from the product
@@ -189,6 +190,7 @@ config
     + property_service
     + chardev | prefix: /dev/acd-
     + chardev | prefix: /sys/devices/platform/19000000.aoc/aoc_clock_and_kernel_boottime
+    + silent_socket | path: /dev/socket/chre
     + undeclared_service | name: android.frameworks.stats.IStats/default
     + undeclared_service | name: android.system.suspend.ISystemSuspend/default
     + undeclared_service | name: android.hardware.contexthub.IContextHub/default
