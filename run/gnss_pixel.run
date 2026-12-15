@@ -15,7 +15,7 @@
 # State (2026-12-14): the job runs for minutes with NMEA each second,
 # without a fix indoors (no satellite in view).
 #
-# The files of the phone are not part of Genode. 'tool/collect_gnss_files'
+# The files of the phone are not part of Genode. 'tool/collect_vendor_files gnss'
 # copies them from the product directory of the phone's LineageOS build
 # into 'contrib/pixel_gnss_vendor.tar'.
 #

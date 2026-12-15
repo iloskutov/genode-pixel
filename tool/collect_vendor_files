@@ -1,24 +1,28 @@
 #!/usr/bin/env python3
 #
-# \brief  Collect the files of the GNSS daemons from a LineageOS build
+# \brief  Collect the files of the phone's daemons from a LineageOS build
 # \author Ivan Loskutov
 # \date   2026-12-14
 #
 # SPDX-License-Identifier: MIT
 #
-# The GNSS stack runs the phone's own daemons: lhd uploads the receiver's
-# patch and carries its messages, gpsd computes the position. Neither they
-# nor their data are part of Genode. This tool copies them from the product
-# directory of a LineageOS build for the phone
-# ('out/target/product/panther') into one tar archive:
+# The GNSS and sensor stacks run the phone's own programs, which are not
+# part of Genode, nor is their data. This tool copies one set of them from
+# the product directory of a LineageOS build for the phone
+# ('out/target/product/panther') into a tar archive, at their paths on the
+# phone, with the libraries they need (recursively, by their ELF
+# dependencies):
 #
-# :contrib/pixel_gnss_vendor.tar:
-#   lhd and gpsd, the libraries they need (recursively, by their ELF
-#   dependencies), their init file, configuration ('vendor/etc/gnss'), and
-#   the receiver's patch ('vendor/firmware/SensorHub.patch'), at their
-#   paths on the phone
+# :gnss:     'contrib/pixel_gnss_vendor.tar': lhd uploads the receiver's
+#            patch and carries its messages, gpsd computes the position.
+#            With their init file, configuration ('vendor/etc/gnss'), and
+#            the receiver's patch ('vendor/firmware/SensorHub.patch').
+# :sensors:  'contrib/pixel_sensors_vendor.tar': the sensor multi-HAL and
+#            its sub-HAL 'sensors.usf.so', which it loads at run time, and
+#            which talks to the sensors on the AoC through libusf. With the
+#            init file and the configuration ('vendor/etc/sensors').
 #
-# usage: collect_gnss_files <product directory> [--archive <archive>]
+# usage: collect_vendor_files <set> <product directory> [--archive <archive>]
 #
 # The build must be the one the phone's vendor partition comes from. The
 # ELF dependencies are read with 'readelf' (READELF, by default the one of
@@ -31,10 +35,19 @@ import subprocess
 import sys
 import tarfile
 
-DAEMONS = [ '/vendor/bin/hw/lhd', '/vendor/bin/hw/gpsd' ]
-
-DATA = [ '/vendor/etc/init/init.gps.rc', '/vendor/etc/gnss',
-         '/vendor/firmware/SensorHub.patch' ]
+# per set: the programs and libraries loaded at run time, their data, and
+# the default archive
+SETS = {
+	'gnss': ([ '/vendor/bin/hw/lhd', '/vendor/bin/hw/gpsd' ],
+	         [ '/vendor/etc/init/init.gps.rc', '/vendor/etc/gnss',
+	           '/vendor/firmware/SensorHub.patch' ],
+	         'pixel_gnss_vendor.tar'),
+	'sensors': ([ '/vendor/bin/hw/android.hardware.sensors-service.multihal',
+	              '/vendor/lib64/sensors.usf.so' ],
+	            [ '/vendor/etc/init/android.hardware.sensors-service-multihal.rc',
+	              '/vendor/etc/sensors' ],
+	            'pixel_sensors_vendor.tar'),
+}
 
 # search order as 'android_loader' has it: a vendor object finds its
 # libraries in the vendor directories first, a system object in the system
@@ -62,10 +75,10 @@ def needed(path):
 	        for line in r.stdout.splitlines() if '(NEEDED)' in line and '[' in line]
 
 
-def collect(product):
-	"""phone paths of the daemons, their libraries and data"""
+def collect(product, programs, data):
+	"""phone paths of the programs, their libraries and data"""
 	files, missing = set(), set()
-	todo = list(DAEMONS)
+	todo = list(programs)
 
 	while todo:
 		path = todo.pop()
@@ -86,7 +99,7 @@ def collect(product):
 			else:
 				missing.add(lib)
 
-	for path in DATA:
+	for path in data:
 		if not os.path.exists(product + path):
 			missing.add(path)
 			continue
@@ -96,14 +109,19 @@ def collect(product):
 
 
 def main():
-	parser = argparse.ArgumentParser(description='collect the files of the GNSS daemons')
+	parser = argparse.ArgumentParser(description="collect the files of the phone's daemons")
+	parser.add_argument('set', choices=sorted(SETS))
 	parser.add_argument('product', help='product directory of a LineageOS build')
-	parser.add_argument('--archive', default=os.path.join(os.path.dirname(__file__),
-	                    '..', '..', '..', 'contrib', 'pixel_gnss_vendor.tar'))
+	parser.add_argument('--archive')
 	args = parser.parse_args()
 
+	programs, data, archive = SETS[args.set]
+	if not args.archive:
+		args.archive = os.path.join(os.path.dirname(__file__),
+		                            '..', '..', '..', 'contrib', archive)
+
 	product = os.path.abspath(args.product)
-	files, missing = collect(product)
+	files, missing = collect(product, programs, data)
 
 	if missing:
 		print('missing:', ' '.join(sorted(missing)), file=sys.stderr)
