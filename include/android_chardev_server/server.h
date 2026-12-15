@@ -45,7 +45,7 @@ namespace Android_chardev_server {
 	using namespace Genode;
 
 	using Session = Android_chardev_session::Session;
-	using Node    = String<24>;
+	using Node    = String<64>;   /* acd-com.google.chre.non_wake_up */
 
 	struct Backend;
 	class  Server;
@@ -58,29 +58,46 @@ namespace Android_chardev_server {
 struct Android_chardev_server::Backend : Interface
 {
 	/**
+	 * One open of a node by a session, as an open file of Linux
+	 *
+	 * 'data' belongs to the backend: a backend that keeps state per open,
+	 * such as a channel, sets it in 'open'.
+	 */
+	struct File
+	{
+		Node const node;
+		void      *data = nullptr;
+
+		File(Node const &node) : node(node) { }
+
+		File(File const &) = delete;
+		File &operator = (File const &) = delete;
+	};
+
+	/**
 	 * \return false if there is no node of this name, the session is denied
 	 */
-	virtual bool open(Node const &) = 0;
+	virtual bool open(File &) = 0;
 
-	virtual void close(Node const &) = 0;
+	virtual void close(File &) = 0;
 
-	virtual Session::Io_result read(Node const &, uint8_t *buf, size_t max) = 0;
+	virtual Session::Io_result read(File &, uint8_t *buf, size_t max) = 0;
 
-	virtual Session::Io_result write(Node const &, uint8_t const *buf, size_t len) = 0;
+	virtual Session::Io_result write(File &, uint8_t const *buf, size_t len) = 0;
 
 	/**
 	 * \param arg      value argument of a command without a size
 	 * \param buf      'in_len' input bytes, receives the output bytes
 	 * \param out_cap  output bytes the client expects
 	 */
-	virtual Session::Ioctl_result ioctl(Node const &, unsigned long cmd,
+	virtual Session::Ioctl_result ioctl(File &, unsigned long cmd,
 	                                    unsigned long arg, uint8_t *buf,
 	                                    size_t in_len, size_t out_cap) = 0;
 
 	/**
-	 * READABLE | WRITABLE | HANGUP of the node, must not block
+	 * READABLE | WRITABLE | HANGUP of the open file, must not block
 	 */
-	virtual uint32_t ready(Node const &) = 0;
+	virtual uint32_t ready(File &) = 0;
 };
 
 

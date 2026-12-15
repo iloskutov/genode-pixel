@@ -175,44 +175,44 @@ struct Pixel_modem::Backend : Android_chardev_server::Backend, Noncopyable
 		return { Chardev::OK, 0, uint32_t(r.result) };
 	}
 
-	bool open(Node const &name) override
+	bool open(File &file) override
 	{
-		Request r { LX_BRIDGE_OPEN, name.string(), nullptr, nullptr, 0, 0, 0, 0 };
+		Request r { LX_BRIDGE_OPEN, file.node.string(), nullptr, nullptr, 0, 0, 0, 0 };
 		_execute(r);
 		if (r.result < 0) {
-			if (r.node) error(name, ": open failed: ", r.result);
+			if (r.node) error(file.node, ": open failed: ", r.result);
 			return false;
 		}
-		_remember(name, r.node);
+		_remember(file.node, r.node);
 		return true;
 	}
 
-	void close(Node const &name) override
+	void close(File &file) override
 	{
-		Request r { LX_BRIDGE_CLOSE, name.string(), _lx_node(name), nullptr, 0, 0, 0, 0 };
+		Request r { LX_BRIDGE_CLOSE, file.node.string(), _lx_node(file.node), nullptr, 0, 0, 0, 0 };
 		if (r.node) _execute(r);
 	}
 
-	Chardev::Io_result read(Node const &name, uint8_t *buf, size_t max) override
+	Chardev::Io_result read(File &file, uint8_t *buf, size_t max) override
 	{
-		Request r { LX_BRIDGE_READ, name.string(), _lx_node(name), buf, max, 0, 0, 0 };
+		Request r { LX_BRIDGE_READ, file.node.string(), _lx_node(file.node), buf, max, 0, 0, 0 };
 		_execute(r);
 		return _io_result(r);
 	}
 
-	Chardev::Io_result write(Node const &name, uint8_t const *buf, size_t len) override
+	Chardev::Io_result write(File &file, uint8_t const *buf, size_t len) override
 	{
-		Request r { LX_BRIDGE_WRITE, name.string(), _lx_node(name),
+		Request r { LX_BRIDGE_WRITE, file.node.string(), _lx_node(file.node),
 		            const_cast<uint8_t *>(buf), len, 0, 0, 0 };
 		_execute(r);
 		return _io_result(r);
 	}
 
-	Chardev::Ioctl_result ioctl(Node const &name, unsigned long cmd,
+	Chardev::Ioctl_result ioctl(File &file, unsigned long cmd,
 	                            unsigned long arg, uint8_t *buf,
 	                            size_t in_len, size_t out_cap) override
 	{
-		Request r { LX_BRIDGE_IOCTL, name.string(), _lx_node(name), buf,
+		Request r { LX_BRIDGE_IOCTL, file.node.string(), _lx_node(file.node), buf,
 		            in_len, out_cap, cmd, arg };
 		_execute(r);
 
@@ -221,9 +221,9 @@ struct Pixel_modem::Backend : Android_chardev_server::Backend, Noncopyable
 	}
 
 	/* a write never waits in the cpif, it fails if the CP's queue is full */
-	uint32_t ready(Node const &name) override
+	uint32_t ready(File &file) override
 	{
-		void * const node = _lx_node(name);
+		void * const node = _lx_node(file.node);
 		return Chardev::WRITABLE | (node ? lx_bridge_ready(node) : 0);
 	}
 };

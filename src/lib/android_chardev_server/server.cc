@@ -51,7 +51,8 @@ class Android_chardev_server::Session_component : public Rpc_object<Session>
 		enum { EINVAL_ = 22 };
 
 		Server                          &_server;
-		Node const                       _node;
+		Backend::File                   &_file;
+		Node const                      &_node { _file.node };
 		Constructible<Ep>           _ep { };
 		List_element<Session_component>  _le { this };
 
@@ -74,7 +75,7 @@ class Android_chardev_server::Session_component : public Rpc_object<Session>
 		 */
 		void _update_readiness()
 		{
-			uint32_t const now = _backend().ready(_node);
+			uint32_t const now = _backend().ready(_file);
 			if (now == _reported)
 				return;
 
@@ -94,14 +95,14 @@ class Android_chardev_server::Session_component : public Rpc_object<Session>
 		/**
 		 * \throw Out_of_ram, Out_of_caps  the quota does not cover the buffer
 		 */
-		Session_component(Server &server, Node const &node,
+		Session_component(Server &server, Backend::File &file,
 		                  Ram_quota ram_quota, Cap_quota cap_quota)
 		:
-			_server(server), _node(node),
+			_server(server), _file(file),
 			_ram_guard(ram_quota), _cap_guard(cap_quota),
 			_ds(_ram, server._env.rm(), Session::BUFFER_SIZE)
 		{
-			_ep.construct(server._env, String<32>("chardev_", node).string());
+			_ep.construct(server._env, String<32>("chardev_", _node).string());
 			_ep->ep.manage(this);
 		}
 
@@ -122,8 +123,9 @@ class Android_chardev_server::Session_component : public Rpc_object<Session>
 
 			Mutex::Guard guard(_server._mutex);
 			_server._sessions.remove(&_le);
-			_backend().close(_node);
+			_backend().close(_file);
 			_server._update_readiness();
+			destroy(_server._alloc, &_file);
 		}
 
 		Dataspace_capability dataspace() override { return _ds.cap(); }
@@ -134,7 +136,7 @@ class Android_chardev_server::Session_component : public Rpc_object<Session>
 				return _too_large("write", len);
 
 			Mutex::Guard guard(_server._mutex);
-			Io_result const r = _backend().write(_node, _buf(), len);
+			Io_result const r = _backend().write(_file, _buf(), len);
 			_server._update_readiness();
 			return r;
 		}
@@ -145,7 +147,7 @@ class Android_chardev_server::Session_component : public Rpc_object<Session>
 				max = Session::BUFFER_SIZE;
 
 			Mutex::Guard guard(_server._mutex);
-			Io_result const r = _backend().read(_node, _buf(), max);
+			Io_result const r = _backend().read(_file, _buf(), max);
 
 			/* an empty read changes nothing, its signal would wake the reader */
 			if (r.result != Session::WOULD_BLOCK)
@@ -163,7 +165,7 @@ class Android_chardev_server::Session_component : public Rpc_object<Session>
 			}
 
 			/* may block, not serialized */
-			Ioctl_result const r = _backend().ioctl(_node, (unsigned long)cmd,
+			Ioctl_result const r = _backend().ioctl(_file, (unsigned long)cmd,
 			                                        (unsigned long)arg, _buf(),
 			                                        in_len, out_cap);
 			Mutex::Guard guard(_server._mutex);
@@ -174,7 +176,7 @@ class Android_chardev_server::Session_component : public Rpc_object<Session>
 		uint32_t ready() override
 		{
 			Mutex::Guard guard(_server._mutex);
-			return _backend().ready(_node);
+			return _backend().ready(_file);
 		}
 
 		void readiness_sigh(Signal_context_capability sigh) override
@@ -191,10 +193,11 @@ class Android_chardev_server::Root : public Rpc_object<Typed_root<Session>>
 
 		Server &_server;
 
-		Result _denied(Node const &node, Session_error e)
+		Result _denied(Backend::File &file, Session_error e)
 		{
 			Mutex::Guard guard(_server._mutex);
-			_server._backend.close(node);
+			_server._backend.close(file);
+			destroy(_server._alloc, &file);
 			return e;
 		}
 
@@ -235,15 +238,18 @@ class Android_chardev_server::Root : public Rpc_object<Typed_root<Session>>
 				return Session_error::DENIED;
 			}
 
+			Backend::File &file = *new (_server._alloc) Backend::File(node);
+
 			bool     opened = false;
 			unsigned times  = 0;
 			{
 				Mutex::Guard guard(_server._mutex);
-				opened = _server._backend.open(node);
+				opened = _server._backend.open(file);
 				if (!opened)
 					times = _server._count_denied(node);
 			}
 			if (!opened) {
+				destroy(_server._alloc, &file);
 				if (times)
 					log("no node '", node, "', session denied (", times, " times)");
 				return Session_error::DENIED;
@@ -252,12 +258,12 @@ class Android_chardev_server::Root : public Rpc_object<Typed_root<Session>>
 			Session_component *s = nullptr;
 			try {
 				s = new (_server._alloc)
-					Session_component(_server, node, ram_quota_from_args(args.string()),
+					Session_component(_server, file, ram_quota_from_args(args.string()),
 					                  cap_quota_from_args(args.string()));
 			}
-			catch (Out_of_ram)  { return _denied(node, Session_error::INSUFFICIENT_RAM); }
-			catch (Out_of_caps) { return _denied(node, Session_error::INSUFFICIENT_CAPS); }
-			catch (...)         { return _denied(node, Session_error::DENIED); }
+			catch (Out_of_ram)  { return _denied(file, Session_error::INSUFFICIENT_RAM); }
+			catch (Out_of_caps) { return _denied(file, Session_error::INSUFFICIENT_CAPS); }
+			catch (...)         { return _denied(file, Session_error::DENIED); }
 
 			Mutex::Guard guard(_server._mutex);
 			_server._sessions.insert(&s->_le);
