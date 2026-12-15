@@ -479,6 +479,34 @@ static int stage_load(void)
 }
 
 
+/*
+ * The services the firmware announced, one line each: the AoC also serves
+ * the sensors ("com.google.usf"), CHRE and Bluetooth offload
+ */
+static void log_services(struct aoc_prvdata *prvdata)
+{
+	int i, n = aoc_num_services();
+
+	for (i = 0; i < n; i++) {
+		struct aoc_service_dev *dev = service_dev_at_index(prvdata, i);
+		aoc_service *s;
+
+		if (!dev || !dev->service) {
+			LOG("service %d: -", i);
+			continue;
+		}
+		s = dev->service;
+		LOG("service %d: %s, %s, up %zu x %zu bytes, down %zu x %zu bytes",
+		    i, dev_name(&dev->dev),
+		    aoc_service_is_ring(s) ? "ring" : "queue",
+		    aoc_service_message_slots(s, AOC_UP),
+		    aoc_service_message_size(s, AOC_UP),
+		    aoc_service_message_slots(s, AOC_DOWN),
+		    aoc_service_message_size(s, AOC_DOWN));
+	}
+}
+
+
 static int stage_start(void)
 {
 	struct aoc_prvdata *prvdata = platform_get_drvdata(_aoc);
@@ -506,6 +534,7 @@ static int stage_start(void)
 		LOG("stage start ok: AoC online, firmware %s, %d services",
 		    prvdata->firmware_version ? prvdata->firmware_version : "?",
 		    aoc_num_services());
+		log_services(prvdata);
 
 		/* what aocd does next on Android: read the firmware's log */
 		pixel_audio_aoc_log_start();
