@@ -691,6 +691,9 @@ class Gpu::Session_component : public Genode::Session_object<Gpu::Session>
 				shared_header.size     = header.size;
 				shared_header.result   = header.result;
 				shared_header.flush_id = header.flush_id;
+
+				/* a client that polls the state reads the response then */
+				__atomic_thread_fence(__ATOMIC_RELEASE);
 				shared_header.state    = header.state;
 			});
 
