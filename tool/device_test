@@ -31,7 +31,9 @@
 #
 # '--capture' records the serial output of the image that is running,
 # without booting or resetting anything (default 60 s). '--reset' only
-# sends "RST". '--stop' ends the active run early, when going on is
+# sends "RST". '--dump' sends "DMP": the kernel prints the state of all its
+# threads into the capture of the active run, e.g. of a hanging system.
+# '--stop' ends the active run early, when going on is
 # useless: during the build or the wait for the phone the run ends there;
 # during the capture it resets the phone, waits until it is back, and
 # writes its log as at the end of the capture time.
@@ -346,6 +348,14 @@ case "${1:-}" in
 	check_serial
 	send_reset
 	echo "RST sent on $SERIAL"
+	exit 0
+	;;
+
+--dump)
+	[ $# -eq 1 ] || die "usage: $0 --dump"
+	[ -e "$SERIAL" ] || die "serial device $SERIAL not found"
+	printf 'DMP\n' > "$SERIAL"
+	echo "DMP sent on $SERIAL"
 	exit 0
 	;;
 
