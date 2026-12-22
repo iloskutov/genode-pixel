@@ -7,8 +7,8 @@
  *
  * The gauge is a ModelGauge m5 ("gauge type 2" of the reference driver,
  * google-modules/bms max1720x_battery.c, maxfg_common.h, max_m5_reg.h).
- * Registers are 16 bit, sent low byte first. Only the registers listed
- * here are read, none is written.
+ * Registers are 16 bit, sent low byte first. The registers listed here are
+ * those of a reading, model.h has the ones written to load a model.
  */
 
 /*
@@ -31,18 +31,25 @@ namespace Max77759_gauge {
 		DEV_NAME     = 0x21,   /* 0x6200 on the Pixel 7 */
 		FULL_CAP_REP = 0x35,   /* capacity when full, as REP_CAP */
 		TASK_PERIOD  = 0x3c,   /* decides the capacity unit */
+		FSTAT        = 0x3d,   /* flags, see 'Fstat' */
+		VF_SOC       = 0xff,   /* state of charge by voltage only, 1/256 % */
 	};
 
 	/* the registers of one reading, in the order they are read */
 	static constexpr Reg read_order[] = { STATUS, REP_SOC, VCELL, CURRENT,
 	                                      AVG_CURRENT, TEMP, REP_CAP,
-	                                      FULL_CAP_REP, TASK_PERIOD, DEV_NAME };
+	                                      FULL_CAP_REP, TASK_PERIOD, DEV_NAME,
+	                                      FSTAT, VF_SOC };
 	enum { NUM_REGS = sizeof(read_order) / sizeof(read_order[0]) };
 
 	/* STATUS bits (max_m5_reg.h) */
 	enum Status : unsigned {
 		STATUS_POR = 1u << 1,   /* gauge was reset: model and learning lost */
 		STATUS_BST = 1u << 3,   /* battery absent */
+	};
+
+	enum Fstat : unsigned {
+		FSTAT_FQ = 1u << 7,    /* fully charged */
 	};
 
 	enum {
@@ -64,23 +71,15 @@ namespace Max77759_gauge {
 
 	struct Registers;
 	struct Reading;
+	struct Display;
 	struct Monitor;
 
 	static inline int      signed16(unsigned v)   { return (int)(short)(v & 0xffff); }
-	static inline unsigned percent(unsigned reg);
 	static inline unsigned voltage_mv(unsigned reg);
 	static inline int      current_ma(unsigned reg, unsigned rsense);
 	static inline int      temp_c(unsigned reg);
 	static inline unsigned capacity_mah(unsigned reg, unsigned rsense, unsigned task_period);
 	static inline bool     next_charging(bool charging, int avg_current_ma);
-}
-
-
-/* REP_SOC: the integer part, as reg_to_percentage */
-unsigned Max77759_gauge::percent(unsigned reg)
-{
-	unsigned const p = (reg & 0xffff) >> 8;
-	return p > 100 ? 100 : p;
 }
 
 
@@ -161,13 +160,14 @@ struct Max77759_gauge::Registers
 struct Max77759_gauge::Reading
 {
 	bool     valid          = false;
-	unsigned percent        = 0;
+	unsigned soc            = 0;       /* state of charge, 1/256 % */
 	unsigned voltage_mv     = 0;
 	int      current_ma     = 0;
 	int      avg_current_ma = 0;
 	int      temp_c         = 0;
 	unsigned capacity_mah   = 0;
 	unsigned full_mah       = 0;
+	bool     full           = false;   /* FSTAT_FQ */
 	bool     gauge_reset    = false;   /* STATUS_POR */
 	bool     battery_absent = false;   /* STATUS_BST */
 
@@ -175,13 +175,15 @@ struct Max77759_gauge::Reading
 
 	Reading(Registers const &regs, unsigned rsense)
 	:
-		percent       (Max77759_gauge::percent(regs.get(REP_SOC))),
+		/* without the battery's model, REP_SOC counts with a wrong capacity */
+		soc           (regs.get((regs.get(STATUS) & STATUS_POR) ? VF_SOC : REP_SOC)),
 		voltage_mv    (Max77759_gauge::voltage_mv(regs.get(VCELL))),
 		current_ma    (Max77759_gauge::current_ma(regs.get(CURRENT), rsense)),
 		avg_current_ma(Max77759_gauge::current_ma(regs.get(AVG_CURRENT), rsense)),
 		temp_c        (Max77759_gauge::temp_c(regs.get(TEMP))),
 		capacity_mah  (capacity_mah_of(regs, REP_CAP, rsense)),
 		full_mah      (capacity_mah_of(regs, FULL_CAP_REP, rsense)),
+		full          (regs.get(FSTAT) & FSTAT_FQ),
 		gauge_reset   (regs.get(STATUS) & STATUS_POR),
 		battery_absent(regs.get(STATUS) & STATUS_BST)
 	{
@@ -196,6 +198,70 @@ struct Max77759_gauge::Reading
 	{
 		return Max77759_gauge::capacity_mah(regs.get(reg), rsense,
 		                                    regs.get(TASK_PERIOD));
+	}
+};
+
+
+/**
+ * Percentage shown to the user, by the rules of google_battery.c
+ *
+ * A full battery shows 100 % until its real state of charge fell by 3 %
+ * below the point where it was full (at least 95 %), then falls faster than
+ * the real one until both meet at 15 %. Without a charger the percentage
+ * never rises. When the charger comes or goes, the curve is laid through the
+ * value shown, so that it does not jump.
+ */
+struct Max77759_gauge::Display
+{
+	/* 1/256 % */
+	enum : unsigned { LOW = 15*256, HIGH = 95*256, FULL = 100*256, HOLD = 3*256 };
+
+	/* the curve: (0,0), (LOW,LOW), (_x,_y), (FULL,FULL) */
+	unsigned _x = HIGH, _y = HIGH;
+
+	unsigned _shown    = 0;
+	bool     _valid    = false;
+	bool     _charging = false;
+
+	unsigned percent() const { return (_shown + 128) / 256; }
+
+	unsigned _curve(unsigned soc) const
+	{
+		if (soc <= LOW) return soc;
+		if (soc <= _x)  return LOW + (soc - LOW)*(_y - LOW)/(_x - LOW);
+		return _y + (soc - _x)*(FULL - _y)/(FULL - _x);
+	}
+
+	void _hold_full(unsigned soc)
+	{
+		_x = (soc > HIGH ? soc : HIGH) - HOLD;
+		_y = FULL;
+	}
+
+	void update(unsigned soc, bool charging, bool full)
+	{
+		if (soc > FULL) soc = FULL;
+
+		full = (full && soc >= HIGH) || soc == FULL;
+
+		if (full)
+			_hold_full(soc);
+		else if (_valid && charging != _charging) {
+			if (percent() == 100)
+				_hold_full(soc);
+			else if (soc > LOW && _shown > LOW) {
+				_x = soc;
+				_y = _shown;
+			}
+		}
+
+		unsigned const next = _curve(soc);
+
+		if (!_valid || charging || full || next < _shown)
+			_shown = next;
+
+		_valid    = true;
+		_charging = charging;
 	}
 };
 
@@ -220,6 +286,7 @@ struct Max77759_gauge::Monitor
 
 	bool     have_reading = false;
 	Reading  last { };
+	Display  display { };
 	bool     charging = false;
 	bool     stale    = false;
 	unsigned failures = 0;
@@ -231,8 +298,12 @@ struct Max77759_gauge::Monitor
 		bool const now_charging = next_charging(have_reading ? charging : false,
 		                                        reading.avg_current_ma);
 
+		unsigned const last_percent = display.percent();
+
+		display.update(reading.soc, now_charging, reading.full);
+
 		action.log_reading = !have_reading
-		                  || reading.percent != last.percent
+		                  || display.percent() != last_percent
 		                  || now_charging    != charging;
 
 		action.log_back = failures > 0;

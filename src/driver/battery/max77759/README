@@ -9,23 +9,41 @@ an I2c session every 'period_ms' and writes the report 'battery':
 'current_ma' is positive while current flows into the battery. After three
 failed periods in a row the last values get 'stale: yes'.
 
-The component never writes a register of the gauge, every access is a write
-of the register pointer and a two-byte read. The same bus carries the charger
-and the over-voltage protection, so the policy of 'gs201_i2c' should limit
-the session to the gauge with 'max_write: 1':
+'percent' is the gauge's state of charge as Android shows it: a full battery
+stays at 100 until the charge fell by 3 %, and the value never rises without
+a charger.
+
+A gauge that lost its power (an empty battery) runs a default model of
+another battery, with a wrong capacity and percentage. With 'load_model: yes',
+the component then writes the model of the battery ('model.h'), one of
+'model_data.h' chosen by the battery ID in the EEPROM of the battery pack,
+together with the aging of the battery that Android saved there. The EEPROM
+is the I2c session "eeprom", which is only read. Until the model is loaded,
+'percent' is the gauge's estimate by voltage. The state learned since is not
+saved to the EEPROM.
+
+Without 'load_model', the component writes no register of the gauge, every
+access is a write of the register pointer and a two-byte read. The same bus
+carries the charger and the over-voltage protection, so the policy of
+'gs201_i2c' should limit the session to the gauge, with 'max_write: 1', or
+'max_write: 3' for 'load_model', and to reads of the EEPROM:
 
 ! + allow  | bus_address: 0x36
-! + policy | label_prefix: battery | bus_address: 0x36 | max_write: 1
+! + policy | label_prefix: battery | bus_address: 0x36 | max_write: 3
+
+! + allow  | bus_address: 0x50
+! + policy | label_prefix: battery | bus_address: 0x50 | max_write: 1
 
 Config, with the defaults:
 
-! config | period_ms: 5000 | rsense_uohm: 5000
+! config | period_ms: 5000 | rsense_uohm: 5000 | load_model: no
 
 :period_ms:   period of the readings, at least 100.
 :rsense_uohm: sense resistor of the gauge, 5 mOhm on the Pixel 7.
+:load_model:  load the battery's model into a gauge that was reset.
 
-The register meanings and the rules of the monitor have no Genode
-dependencies ('gauge.h') and host tests:
+The register meanings, the rules of the monitor ('gauge.h'), and the load of
+the model ('model.h') have no Genode dependencies and host tests:
 
 ! make -C repos/pixel/src/driver/battery/max77759/test
 

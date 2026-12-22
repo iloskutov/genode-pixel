@@ -8,7 +8,7 @@ CXXFLAGS ?= -std=c++20 -O1 -g -Wall -Wextra -Wconversion -fno-exceptions -fno-rt
 all: test_gauge
 	./test_gauge
 
-test_gauge: test_gauge.cc ../gauge.h
+test_gauge: test_gauge.cc ../gauge.h ../model.h ../model_data.h
 	$(CXX) $(CXXFLAGS) -I.. -o $@ $<
 
 clean:

@@ -1,5 +1,5 @@
 /*
- * \brief  Battery state from the MAX77759 fuel gauge (read only)
+ * \brief  Battery state from the MAX77759 fuel gauge
  * \author Ivan Loskutov
  * \date   2026-10-07
  *
@@ -12,11 +12,16 @@
  * 'current_ma' is positive while current flows into the battery. After
  * three failed periods in a row the last values get 'stale: yes'.
  *
- * The component never writes a register of the gauge: every access is a
- * transaction of a one-byte write (the register pointer) and a two-byte
- * read. The registers and their units are in gauge.h.
+ * A gauge that lost its power has forgotten the model of the battery. With
+ * 'load_model: yes', the component loads it again (model.h), chosen by the
+ * battery ID in the EEPROM of the battery pack, with what Android saved
+ * there about the battery's aging. The EEPROM is a second I2c session,
+ * "eeprom", and never written. Without 'load_model', no register of the
+ * gauge is written: every access is a transaction of a one-byte write (the
+ * register pointer) and a two-byte read. The registers and their units are
+ * in gauge.h.
  *
- * Config: config | period_ms: 5000 | rsense_uohm: 5000
+ * Config: config | period_ms: 5000 | rsense_uohm: 5000 | load_model: no
  */
 
 /*
@@ -32,6 +37,8 @@
 
 /* local includes */
 #include <gauge.h>
+#include <model.h>
+#include <model_data.h>
 
 namespace Max77759_battery {
 
@@ -62,17 +69,31 @@ struct Max77759_battery::Main
 
 	Monitor _monitor { };
 
+	/* loading the model after a reset of the gauge */
+	struct Loader
+	{
+		enum { MAX_ATTEMPTS = 3 };
+
+		I2c::Connection   eeprom;
+		Timer::Connection timer;   /* blocking waits only */
+		unsigned          attempts = 0;
+
+		Loader(Env &env) : eeprom(env, "eeprom"), timer(env) { }
+	};
+
+	Constructible<Loader> _loader { };
+
 	/**
 	 * Read one register: pointer write, repeated start, two bytes
 	 *
 	 * \throw I2c::Session::Bus_error
 	 */
-	uint16_t _read(Reg reg)
+	uint16_t _read(uint8_t reg)
 	{
 		using Message = I2c::Session::Message;
 
 		I2c::Session::Transaction t {
-			Message(Message::WRITE, (uint8_t)reg),
+			Message(Message::WRITE, reg),
 			Message(Message::READ,  (uint8_t)0, (uint8_t)0) };
 
 		_i2c.transmit(t);
@@ -80,6 +101,100 @@ struct Max77759_battery::Main
 		Message &data = t.value(1);
 
 		return (uint16_t)(data.value(0) | (data.value(1) << 8));
+	}
+
+	/* the gauge as 'load_model' accesses it */
+	struct Gauge_io
+	{
+		Main &_main;
+
+		bool read(uint8_t reg, uint16_t &value)
+		{
+			try { value = _main._read(reg); return true; }
+			catch (I2c::Session::Bus_error) { return false; }
+		}
+
+		bool write(uint8_t reg, uint16_t value)
+		{
+			using Message = I2c::Session::Message;
+
+			I2c::Session::Transaction t {
+				Message(Message::WRITE, reg, (uint8_t)value, (uint8_t)(value >> 8)) };
+
+			try { _main._i2c.transmit(t); return true; }
+			catch (I2c::Session::Bus_error) { return false; }
+		}
+
+		void sleep_ms(unsigned ms) { _main._loader->timer.msleep(ms); }
+	};
+
+	bool _read_eeprom(uint8_t offset, uint8_t *dst, unsigned len)
+	{
+		using Message = I2c::Session::Message;
+
+		try {
+			for (unsigned i = 0; i < len; i++) {
+				I2c::Session::Transaction t {
+					Message(Message::WRITE, (uint8_t)(offset + i)),
+					Message(Message::READ,  (uint8_t)0) };
+				_loader->eeprom.transmit(t);
+				dst[i] = t.value(1).value(0);
+			}
+			return true;
+		}
+		catch (I2c::Session::Bus_error) { return false; }
+	}
+
+	/**
+	 * Load the battery's model into a gauge that was reset
+	 *
+	 * \return true if the gauge has its model now
+	 */
+	bool _load_model()
+	{
+		uint8_t id = 0, saved[Learned::SIZE] { }, cycles[2] { };
+
+		if (!_read_eeprom(EEPROM_BATTERY_ID, &id, 1)
+		 || !_read_eeprom(EEPROM_LEARNED, saved, sizeof(saved))
+		 || !_read_eeprom(EEPROM_CYCLES, cycles, sizeof(cycles))) {
+			error("EEPROM of the battery not readable");
+			return false;
+		}
+
+		for (Model const &model : models) {
+
+			if (model.battery_id != id)
+				continue;
+
+			Learned const learned(saved);
+			bool    const use_learned = learned.valid(model.params);
+
+			Params const params = use_learned ? learned.applied_to(model.params)
+			                                  : model.params;
+
+			Gauge_io io { *this };
+
+			Load result = load_model(io, model, params);
+
+			if (result == Load::OK)
+				result = finish_load(io, cycles[0] | (cycles[1] << 8));
+
+			if (result != Load::OK) {
+				error("loading the battery model ", model.name, " failed: ",
+				      name(result));
+				return false;
+			}
+
+			log("battery model ", model.name, " loaded, ",
+			    use_learned ? "with the learned state of the EEPROM"
+			                : "without learned state (none valid in the EEPROM)",
+			    ", FullCapRep=", Hex(params.full_cap_rep),
+			    " cycles=", Hex(cycles[0] | (cycles[1] << 8)));
+			return true;
+		}
+
+		error("no model for battery ID ", id);
+		return false;
 	}
 
 	bool _read_all(Registers &regs)
@@ -99,7 +214,7 @@ struct Max77759_battery::Main
 		Reading const &r = _monitor.last;
 
 		_reporter.generate([&] (Generator &g) {
-			g.attribute("percent",    r.percent);
+			g.attribute("percent",    _monitor.display.percent());
 			g.attribute("voltage_mv", r.voltage_mv);
 			g.attribute("current_ma", r.current_ma);
 			g.attribute("charging",   _monitor.charging ? "yes" : "no");
@@ -113,11 +228,12 @@ struct Max77759_battery::Main
 	{
 		Reading const &r = _monitor.last;
 
-		log(r.percent, "% ", r.voltage_mv, " mV ", r.current_ma, " mA (avg ",
+		log(_monitor.display.percent(), "% ", r.voltage_mv, " mV ", r.current_ma, " mA (avg ",
 		    r.avg_current_ma, ") ", _monitor.charging ? "charging " : "", r.temp_c,
 		    " C, ", r.capacity_mah, " of ", r.full_mah, " mAh"
 		    " | raw Status=", Hex(regs.get(STATUS)),
 		    " RepSOC=",       Hex(regs.get(REP_SOC)),
+		    " VFSOC=",        Hex(regs.get(VF_SOC)),
 		    " VCell=",        Hex(regs.get(VCELL)),
 		    " Current=",      Hex(regs.get(CURRENT)),
 		    " AvgCurrent=",   Hex(regs.get(AVG_CURRENT)),
@@ -140,9 +256,25 @@ struct Max77759_battery::Main
 
 		Registers regs { };
 
-		bool const read_ok = _read_all(regs);
+		bool read_ok = _read_all(regs);
 
-		Reading const reading = read_ok ? Reading(regs, _rsense) : Reading();
+		Reading reading = read_ok ? Reading(regs, _rsense) : Reading();
+
+		if (reading.valid && reading.gauge_reset && !reading.battery_absent
+		 && _loader.constructed() && _loader->attempts < Loader::MAX_ATTEMPTS) {
+
+			_loader->attempts++;
+
+			if (_load_model()) {
+				_loader->attempts = 0;
+
+				/* the values of the default model do not count */
+				_monitor.display = Display();
+
+				read_ok = _read_all(regs);
+				reading = read_ok ? Reading(regs, _rsense) : Reading();
+			}
+		}
 
 		if (!reading.valid) {
 
@@ -187,6 +319,9 @@ struct Max77759_battery::Main
 
 	Main(Env &env) : _env(env)
 	{
+		if (_config.node().attribute_value("load_model", false))
+			_loader.construct(_env);
+
 		/*
 		 * The first reading is taken one second after the start, not in the
 		 * constructor: the I2C driver may still come up
