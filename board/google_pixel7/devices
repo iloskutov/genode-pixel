@@ -38,7 +38,7 @@ devices
   .
   . GPIO controller of the PERIC1 block (banks gpp20 to gpp27), used by the
   . pin driver gs201_pio for the SPI0 bus, the touchscreen's reset, the I2C
-  . bus of USI13, the chip select of the bottom speaker amplifier, and the
+  . buses of USI13 and USI15, the chip select of the bottom speaker amplifier, and the
   . reset of the top one
   .
   + io_mem | address: 0x10c40000 | size: 0x1000
@@ -63,6 +63,20 @@ devices
   + clock usi13-ipclk | driver_name: ipclk_hsi2c
   + clock usi13-pclk
   + clock usi13-i2c-mode
+
++ device hsi2c15 | type: samsung,exynos5-hsi2c
+  .
+  . I2C controller of USI15 (hsi2c@10DA0000), the bus of the EEPROM in the
+  . battery pack (0x50), of the wireless charger, and of the camera's flash.
+  . The I2C driver polls the controller.
+  .
+  + io_mem | address: 0x10da0000 | size: 0x1000
+  + clock top-peric1-noc
+  + clock usi15-mux
+  + clock usi15-div
+  + clock usi15-ipclk | driver_name: ipclk_hsi2c
+  + clock usi15-pclk
+  + clock usi15-i2c-mode
 
 + device sysmmu_dpu | type: samsung,sysmmu-v8
   .

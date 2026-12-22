@@ -10,7 +10,8 @@
  * serial interface in SPI mode (GNSS receiver), the USI7
  * serial interface in SPI mode (speaker amplifiers), the USI0 serial
  * interface in SPI mode (touchscreen), the USI13 serial interface in I2C
- * mode (Type-C controller), the UFS host controller, PCIe channel 1
+ * mode (Type-C controller), the USI15 serial interface in I2C mode (EEPROM
+ * of the battery), the UFS host controller, PCIe channel 1
  * (WiFi), and the USB controller.
  */
 
@@ -224,6 +225,12 @@ struct Driver::Cmu : private Noncopyable
 		USI13_IPCLK_OFFSET = 0x2050,
 		USI13_PCLK_OFFSET  = 0x2054,
 
+		/* CMU_PERIC1: USI15 user multiplexer, divider, IP and bus clock */
+		USI15_MUX_OFFSET   = 0x0670,
+		USI15_DIV_OFFSET   = 0x181c,
+		USI15_IPCLK_OFFSET = 0x2058,
+		USI15_PCLK_OFFSET  = 0x205c,
+
 		/* CMU_TOP: gates of the clocks that feed the PCIe parts of HSI1 and HSI2 */
 		TOP_HSI1_PCIE_OFFSET = 0x20bc,
 		TOP_HSI2_PCIE_OFFSET = 0x20c8,
@@ -248,9 +255,10 @@ struct Driver::Cmu : private Noncopyable
 		USI5_SW_CONF_OFFSET = 0x10,
 		USI7_SW_CONF_OFFSET = 0x18,
 
-		/* SYSREG_PERIC1: protocol of USI0 and USI13 */
+		/* SYSREG_PERIC1: protocol of USI0, USI13, and USI15 */
 		USI0_SW_CONF_OFFSET  = 0x0,
 		USI13_SW_CONF_OFFSET = 0x14,
+		USI15_SW_CONF_OFFSET = 0x18,
 
 		/* SYSREG_HSI2: I/O coherency of the UFS host and of PCIe channel 1 */
 		UFS_IOCC_OFFSET   = 0x710,
@@ -335,6 +343,19 @@ struct Driver::Cmu : private Noncopyable
 	                           _cmu_peric1.range_at(USI13_PCLK_OFFSET) };
 	Usi_mode _usi13_i2c_mode { _clocks, "usi13-i2c-mode",
 	                           _sysreg_peric1.range_at(USI13_SW_CONF_OFFSET),
+	                           Usi_mode::I2C };
+
+	/* USI15 in I2C mode (EEPROM of the battery), clocked as USI13 */
+	Mux      _usi15_mux      { _clocks, "usi15-mux",
+	                           _cmu_peric1.range_at(USI15_MUX_OFFSET) };
+	Div      _usi15_div      { _clocks, "usi15-div", _osc_clk, 1,
+	                           _cmu_peric1.range_at(USI15_DIV_OFFSET) };
+	Gate     _usi15_ipclk    { _clocks, "usi15-ipclk", _usi15_div,
+	                           _cmu_peric1.range_at(USI15_IPCLK_OFFSET) };
+	Gate     _usi15_pclk     { _clocks, "usi15-pclk",  _osc_clk,
+	                           _cmu_peric1.range_at(USI15_PCLK_OFFSET) };
+	Usi_mode _usi15_i2c_mode { _clocks, "usi15-i2c-mode",
+	                           _sysreg_peric1.range_at(USI15_SW_CONF_OFFSET),
 	                           Usi_mode::I2C };
 
 	/*
