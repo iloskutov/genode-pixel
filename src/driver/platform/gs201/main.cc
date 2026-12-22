@@ -114,7 +114,8 @@ void Driver::Main::_handle_config()
 	_common.handle_config(_config_rom.node());
 
 	if (_config_rom.node().attribute_value("rtc", false) && !_rtc.constructed())
-		_rtc.construct(_env, _acpm);
+		_rtc.construct(_env, _acpm,
+		               _config_rom.node().attribute_value("allow_setting_rtc", false));
 
 	if (_config_rom.node().attribute_value("power", false) && !_power.constructed())
 		_power.construct(_env, _acpm,

@@ -12,7 +12,10 @@ It is part of every driver scenario of this repository, e.g.,
 'run/exynos_fb_pixel'.
 
 With the config attribute 'rtc', it also serves the read-only Rtc session for
-the RTC of the S2MPG12 PMIC, which is behind the same firmware. The scenario
+the RTC of the S2MPG12 PMIC, which is behind the same firmware. With
+'allow_setting_rtc' as well, the ROM 'set_rtc' (UTC, the attributes 'year',
+'month', 'day', 'hour', 'minute', 'second' as for system_rtc) sets the
+PMIC's counters, so the time outlasts a reboot. The scenario
 'run/rtc_pixel' reads the time:
 
 ! make run/rtc_pixel KERNEL=hw BOARD=google_pixel7
