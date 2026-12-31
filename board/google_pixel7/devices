@@ -151,6 +151,32 @@ devices
   + power-domain dpu-power
   + power-domain panel-power
 
++ device sysmmu_mfc | type: samsung,sysmmu-v8
+  .
+  . The two SysMMUs of the video codec (sysmmu@1C870000 "MFC0",
+  . @1C8A0000 "MFC1"), driven by the platform driver as IOMMU of 'mfc',
+  . one page table for both (src/driver/platform/gs201/sysmmu.h).
+  . Non-secure fault interrupts: SPI 507, 510 of the device tree. No
+  . power domain: the platform driver holds an IOMMU's device for good,
+  . which would keep the codec's domain on. Their domain is that of 'mfc',
+  . which is on whenever translation is.
+  .
+  + io_mem | address: 0x1c870000 | size: 0x10000
+  + io_mem | address: 0x1c8a0000 | size: 0x10000
+  + irq | number: 539
+  + irq | number: 542
+
++ device mfc | type: samsung,exynos-mfc
+  .
+  . Multi-format video codec (device-tree node MFC-0 of gs201-mfc.dtsi),
+  . interrupt SPI 504. Its 32-bit device addresses are those of the
+  . codec's SysMMUs. The domain is off while no session uses the codec.
+  .
+  + io_mmu sysmmu_mfc
+  + io_mem | address: 0x1c8d0000 | size: 0x10000
+  + irq | number: 536
+  + power-domain mfc-power
+
 + device spi0 | type: samsung,exynos-spi
   .
   . SPI controller of USI0, the bus of the touchscreen

@@ -1,7 +1,14 @@
 /*
- * \brief  Display SysMMUs of the GS201 as IOMMU of the platform driver
+ * \brief  SysMMUs of the GS201 as IOMMUs of the platform driver
  * \author Ivan Loskutov
  * \date   2026-10-13
+ *
+ * Each device of type "samsung,sysmmu-v8" is one IOMMU: the display's
+ * three instances ('sysmmu_dpu', described below) and the video codec's
+ * two ('sysmmu_mfc', device 'mfc'). The registers of an instance are
+ * accessed only while translation is on or being switched on: the
+ * framework powers the bound device's domains before, and the codec's
+ * domain is off while no session uses the codec.
  *
  * The display (device 'dpu') reads its buffers through three instances of
  * the Samsung SysMMU v8, one per pair of DPP channels (sysmmu@1C100000,
@@ -37,12 +44,15 @@
  * while the first one has buffers gets a domain that maps nothing
  * ('Domain_generations', sysmmu_policy.h).
  *
- * All table memory is allocated when the backend is constructed (about
- * 1.55 MiB of the platform driver's RAM: 512 KiB around the table of
- * level 1, 1 MiB for 1024 tables of level 2, i.e., 1 GiB of mappings, and
- * about 45 KiB for the object), nothing later: an allocation that exceeds
- * the quota would block the platform driver, in the middle of a client's
- * request, until its parent grants more.
+ * The table memory of an IOMMU (about 1.55 MiB of the platform driver's
+ * RAM: 512 KiB around the table of level 1, 1 MiB for 1024 tables of
+ * level 2, i.e., 1 GiB of mappings) is allocated at once, nothing later:
+ * an allocation that exceeds the quota would block the platform driver, in
+ * the middle of a client's request, until its parent grants more. The
+ * display's is allocated at start, with its register windows and fault
+ * interrupts, the codec's with the first domain, its registers and
+ * interrupts at the first enable: a configuration with a codec client
+ * gives the platform driver the quota for them.
  *
  * Differences from the vendor's driver (samsung-iommu.c), all deliberate:
  * the fault-stall bit of CTRL_VM (bit 3) is not set, so a faulting read is
@@ -140,7 +150,7 @@ class Sysmmu::Instance : Attached_mmio<0x10000>
 		void _write(char const *name, uint32_t const value)
 		{
 			if (_verbose)
-				log("sysmmu dpu", _index, ": write ", name, " = ", Hex(value));
+				log("sysmmu ", _index, ": write ", name, " = ", Hex(value));
 
 			write<REG>(value);
 		}
@@ -178,7 +188,7 @@ class Sysmmu::Instance : Attached_mmio<0x10000>
 			_write<All_inv>("ALL_INV", 1);
 
 			if (_verbose)
-				log("sysmmu dpu", _index, ": enabled,"
+				log("sysmmu ", _index, ": enabled,"
 				    " FLPT_BASE ", Hex(read<Flpt_base>()),
 				    " CTRL_VM ",   Hex(read<Ctrl_vm>()),
 				    " CFG_VM ",    Hex(read<Cfg_vm>()),
@@ -223,13 +233,13 @@ class Sysmmu::Instance : Attached_mmio<0x10000>
 				return false;
 
 			if (verbose)
-				log("sysmmu dpu", _index, ": fault status ", Hex(out.status),
+				log("sysmmu ", _index, ": fault status ", Hex(out.status),
 				    ", read 0x1000, 0x1004");
 			out.va   = read<Fault_va>();
 			out.info = read<Fault_trans_info>();
 
 			if (verbose)
-				log("sysmmu dpu", _index, ": read 0x1010, 0x1014");
+				log("sysmmu ", _index, ": read 0x1010, 0x1014");
 			out.va_alt   = read<Fault_va_alt>();
 			out.info_alt = read<Fault_trans_info_alt>();
 
@@ -341,7 +351,7 @@ class Sysmmu::Io_mmu : public Driver::Io_mmu
 {
 	public:
 
-		enum { INSTANCES = 3, MAX_RESERVED = 4 };
+		enum { MAX_INSTANCES = 3, MAX_RESERVED = 4 };
 
 		/**
 		 * Thrown by the constructor if the SysMMUs cannot be driven
@@ -382,12 +392,12 @@ class Sysmmu::Io_mmu : public Driver::Io_mmu
 			{
 				if (!_live()) {
 					if (!_refusal_logged)
-						error("sysmmu dpu: ",
+						error("sysmmu ", _io_mmu._name, ": ",
 						      Hex_range<addr_t>(range.start, range.size),
 						      " and all further buffers of domain ",
 						      _generation, " are not mapped: ",
 						      _born_live
-						      ? "a newer session took the display SysMMU over"
+						      ? "a newer session took the SysMMU over"
 						      : "its session was opened while buffers of "
 						        "another one were mapped, a second session "
 						        "is not supported");
@@ -414,13 +424,15 @@ class Sysmmu::Io_mmu : public Driver::Io_mmu
 			unsigned const _index;
 			Irq_connection _irq;
 			Fault_brake    _brake { };
+			bool           _masked = false;
 
 			Signal_handler<Fault_irq> _handler;
 
 			void _handle()
 			{
 				/* without the acknowledgement the interrupt stays masked */
-				if (_io_mmu._handle_fault(_index, _brake.interrupt()))
+				_masked = !_io_mmu._handle_fault(_index, _brake.interrupt());
+				if (!_masked)
 					_irq.ack_irq();
 			}
 
@@ -434,15 +446,15 @@ class Sysmmu::Io_mmu : public Driver::Io_mmu
 			}
 
 			/**
-			 * Count from zero again, and listen again if the brake held
+			 * Count from zero again, and listen again if the interrupt
+			 * stayed masked
 			 */
 			void rearm()
 			{
-				bool const stopped = _brake.stopped();
-
 				_brake.rearm();
-				if (stopped)
+				if (_masked)
 					_irq.ack_irq();
+				_masked = false;
 			}
 		};
 
@@ -456,11 +468,59 @@ class Sysmmu::Io_mmu : public Driver::Io_mmu
 		Allocator &_alloc;
 		bool const _verbose;
 
-		Constructible<Instance>  _instances[INSTANCES] { };
-		Constructible<Fault_irq> _fault_irqs[INSTANCES] { };
+		Constructible<Instance>  _instances[MAX_INSTANCES] { };
+		Constructible<Fault_irq> _fault_irqs[MAX_INSTANCES] { };
 
-		Table_memory _memory { _env };
-		Table        _table  { _memory.l1(), _memory };
+		bool _checked = false;   /* registers checked at the first enable */
+		bool _usable  = false;
+
+		/*
+		 * Register windows and fault interrupts of the instances, attached
+		 * and opened at start if reserved ranges are mapped (display), else
+		 * at the first enable (codec): the codec's IOMMU costs no sessions
+		 * in a system without a codec client
+		 */
+		Device::Io_mem::Range _windows[MAX_INSTANCES] { };
+		unsigned              _irq_numbers[MAX_INSTANCES] { };
+		unsigned              _window_count = 0, _irq_count = 0;
+		bool                  _hw_constructed = false;
+
+		void _construct_hw()
+		{
+			if (_hw_constructed)
+				return;
+
+			_hw_constructed = true;
+			for (unsigned i = 0; i < _window_count; i++)
+				_instances[i].construct(_env, _windows[i].start,
+				                        _windows[i].size, i, _verbose);
+			for (unsigned i = 0; i < _irq_count; i++)
+				_fault_irqs[i].construct(_env, *this, i, _irq_numbers[i]);
+		}
+
+		struct Tables
+		{
+			Table_memory memory;
+			Table        table { memory.l1(), memory };
+
+			Tables(Env &env) : memory(env) { }
+		};
+
+		/*
+		 * The tables are allocated when they are needed first: at start if
+		 * reserved ranges are mapped (display), else with the first domain,
+		 * when a session of a client whose policy holds a device of this
+		 * IOMMU is created (codec). A system without such a client does not
+		 * spend the 1.6 MiB.
+		 */
+		Constructible<Tables> _tables_obj { };
+
+		Tables &_tables()
+		{
+			if (!_tables_obj.constructed())
+				_tables_obj.construct(_env);
+			return *_tables_obj;
+		}
 
 		Domain_generations _generations { };
 
@@ -476,7 +536,7 @@ class Sysmmu::Io_mmu : public Driver::Io_mmu
 
 		void _for_each_instance(auto const &fn)
 		{
-			for (unsigned i = 0; i < INSTANCES; i++)
+			for (unsigned i = 0; i < MAX_INSTANCES; i++)
 				if (_instances[i].constructed())
 					fn(*_instances[i]);
 		}
@@ -496,10 +556,10 @@ class Sysmmu::Io_mmu : public Driver::Io_mmu
 		{
 			size_t const size = _page_aligned(range.size);
 
-			if (!_table.map(range.start, phys, size)) {
-				error("sysmmu dpu: cannot map ",
+			if (!_tables().table.map(range.start, phys, size)) {
+				error("sysmmu ", _name, ": cannot map ",
 				      Hex_range<addr_t>(range.start, size), " to ", Hex(phys),
-				      " (", _table.l2_tables(), " of ",
+				      " (", _tables().table.l2_tables(), " of ",
 				      (unsigned)Table_memory::MAX_TABLES,
 				      " tables of level 2 in use)");
 				return false;
@@ -517,7 +577,7 @@ class Sysmmu::Io_mmu : public Driver::Io_mmu
 		{
 			size_t const size = _page_aligned(range.size);
 
-			_table.unmap(range.start, size);
+			_tables().table.unmap(range.start, size);
 			_sync();
 
 			if (_enabled)
@@ -534,7 +594,11 @@ class Sysmmu::Io_mmu : public Driver::Io_mmu
 		{
 			using Action = Fault_brake::Action;
 
-			if (action == Action::IGNORE || !_instances[index].constructed())
+			/*
+			 * With translation off, the power domain may be off as well and
+			 * the registers not accessible
+			 */
+			if (!_enabled || action == Action::IGNORE || !_instances[index].constructed())
 				return false;
 
 			bool const full = (action == Action::LOG_AND_ACK);
@@ -543,17 +607,16 @@ class Sysmmu::Io_mmu : public Driver::Io_mmu
 			bool const pending = _instances[index]->fault(fault, _verbose && full);
 
 			if (full && pending)
-				error("sysmmu dpu", index, ": fault status ", Hex(fault.status),
+				error("sysmmu ", _name, " ", index, ": fault status ", Hex(fault.status),
 				      " address ", Hex(fault.va), " info ", Hex(fault.info),
 				      " (0x1010: ", Hex(fault.va_alt),
-				      ", 0x1014: ", Hex(fault.info_alt), ")",
-				      _enabled ? "" : ", translation off");
+				      ", 0x1014: ", Hex(fault.info_alt), ")");
 
 			if (full && !pending)
-				warning("sysmmu dpu", index, ": fault interrupt without status");
+				warning("sysmmu ", _name, " ", index, ": fault interrupt without status");
 
 			if (action == Action::STOP) {
-				error("sysmmu dpu", index, ": ", (unsigned)Fault_brake::LIMIT,
+				error("sysmmu ", _name, " ", index, ": ", (unsigned)Fault_brake::LIMIT,
 				      " fault interrupts, last status ", Hex(fault.status),
 				      " address ", Hex(fault.va), ": the interrupt stays "
 				      "masked until translation is switched on again");
@@ -567,23 +630,49 @@ class Sysmmu::Io_mmu : public Driver::Io_mmu
 		 ** Driver::Io_mmu **
 		 ********************/
 
+		/*
+		 * The registers are accessible only while the power domain of the
+		 * device is on, which the framework switches on before the first
+		 * enable: they are checked here, not when the IOMMU is created.
+		 */
+		bool _check()
+		{
+			if (_checked)
+				return _usable;
+
+			_construct_hw();
+			_checked = true;
+			_usable  = _tables().memory.valid();
+			_for_each_instance([&] (Instance &instance) {
+				if (!instance.vm_registers())
+					_usable = false; });
+
+			if (!_usable)
+				error("sysmmu ", _name, ": an instance lacks the VM register set "
+				      "or the page tables a physical address, translation stays off");
+			return _usable;
+		}
+
 		void _enable() override
 		{
+			if (!_check())
+				return;
+
 			_sync();
 
 			_for_each_instance([&] (Instance &instance) {
-				instance.enable(_memory.l1_phys()); });
+				instance.enable(_tables().memory.l1_phys()); });
 
 			_enabled = true;
 
-			for (unsigned i = 0; i < INSTANCES; i++)
+			for (unsigned i = 0; i < MAX_INSTANCES; i++)
 				if (_fault_irqs[i].constructed())
 					_fault_irqs[i]->rearm();
 
-			log("sysmmu dpu: translation on, version ",
+			log("sysmmu ", _name, ": translation on, version ",
 			    Hex(_instances[0]->version()), " capa1 ",
 			    Hex(_instances[0]->capa1()), ", table at ",
-			    Hex(_memory.l1_phys()), ", ", _table.l2_tables(), " of ",
+			    Hex(_tables().memory.l1_phys()), ", ", _tables().table.l2_tables(), " of ",
 			    (unsigned)Table_memory::MAX_TABLES,
 			    " tables of level 2 in use");
 		}
@@ -603,7 +692,7 @@ class Sysmmu::Io_mmu : public Driver::Io_mmu
 
 			_enabled = false;
 
-			log("sysmmu dpu: translation off, ", _table.l2_tables(),
+			log("sysmmu ", _name, ": translation off, ", _tables().table.l2_tables(),
 			    " tables of level 2 kept");
 		}
 
@@ -628,65 +717,62 @@ class Sysmmu::Io_mmu : public Driver::Io_mmu
 		{
 			using Io_range = Device::Io_mem::Range;
 
-			if (!_memory.valid())
-				throw Unusable { "page-table memory without physical address" };
-
-			unsigned instances = 0;
-
 			device.for_each_io_mem([&] (unsigned idx, Io_range range,
 			                            Device::Pci_bar, bool)
 			{
-				if (idx >= INSTANCES)
-					return;
-
-				_instances[idx].construct(_env, range.start, range.size,
-				                          idx, _verbose);
-				instances++;
+				if (idx == _window_count && idx < MAX_INSTANCES)
+					_windows[_window_count++] = range;
 			});
 
-			if (instances != INSTANCES)
-				throw Unusable { "fewer than three register windows" };
-
-			bool vm_registers = true;
-			_for_each_instance([&] (Instance &instance) {
-				if (!instance.vm_registers())
-					vm_registers = false; });
-
-			if (!vm_registers)
-				throw Unusable { "an instance lacks the VM register set" };
+			if (!_window_count)
+				throw Unusable { "no register window" };
 
 			device.for_each_reserved_memory([&] (unsigned idx, Io_range range)
 			{
 				if (idx >= MAX_RESERVED) {
-					warning("sysmmu dpu: reserved range ", idx, " ignored");
+					warning("sysmmu ", _name, ": reserved range ", idx, " ignored");
 					return;
 				}
 				_reserved[_reserved_count++] = range;
 			});
 
-			for (unsigned i = 0; i < _reserved_count; i++)
-				if (!_table.map(_reserved[i].start, _reserved[i].start,
-				                _page_aligned(_reserved[i].size)))
-					throw Unusable { "a reserved range cannot be mapped" };
-			_sync();
+			if (_reserved_count) {
+				if (!_tables().memory.valid())
+					throw Unusable { "page-table memory without physical address" };
 
-			_reserved_pages = _table.pages();
+				for (unsigned i = 0; i < _reserved_count; i++)
+					if (!_tables().table.map(_reserved[i].start, _reserved[i].start,
+					                _page_aligned(_reserved[i].size)))
+						throw Unusable { "a reserved range cannot be mapped" };
+				_sync();
+
+				_reserved_pages = _tables().table.pages();
+			}
 
 			device.for_each_irq([&] (unsigned idx, unsigned number,
 			                         Irq_session::Polarity,
 			                         Irq_session::Trigger, bool)
 			{
-				if (idx < INSTANCES)
-					_fault_irqs[idx].construct(_env, *this, idx, number);
+				if (idx == _irq_count && idx < MAX_INSTANCES)
+					_irq_numbers[_irq_count++] = number;
 			});
 
-			log("sysmmu dpu: version ", Hex(_instances[0]->version()), " ",
-			    Hex(_instances[1]->version()), " ",
-			    Hex(_instances[2]->version()), ", capa1 ",
-			    Hex(_instances[0]->capa1()), ", table at ",
-			    Hex(_memory.l1_phys()), ", ", _table.l2_tables(), " of ",
-			    (unsigned)Table_memory::MAX_TABLES,
-			    " tables of level 2 in use, translation off");
+			unsigned const instances = _window_count;
+
+			if (_tables_obj.constructed()) {
+
+				/* the display's domain is on: without its SysMMUs, it runs
+				   with physical addresses */
+				if (!_check())
+					throw Unusable { "not usable" };
+
+				log("sysmmu ", _name, ": ", instances, " instances, table at ",
+				    Hex(_tables().memory.l1_phys()), ", ", _tables().table.l2_tables(),
+				    " of ", (unsigned)Table_memory::MAX_TABLES,
+				    " tables of level 2 in use, translation off");
+			} else
+				log("sysmmu ", _name, ": ", instances, " instances, tables taken "
+				    "with the first domain, registers with the first enable");
 		}
 
 		bool mpu() const override { return false; }
@@ -702,7 +788,7 @@ class Sysmmu::Io_mmu : public Driver::Io_mmu
 		 */
 		Driver::Io_mmu::Domain & create_domain() override
 		{
-			size_t const foreign = _table.pages() - _reserved_pages;
+			size_t const foreign = _tables().table.pages() - _reserved_pages;
 
 			unsigned const generation = _generations.create(foreign == 0);
 
@@ -711,9 +797,9 @@ class Sysmmu::Io_mmu : public Driver::Io_mmu
 			if (foreign == 0) {
 				_live_domain = &domain;
 				if (generation > 1)
-					log("sysmmu dpu: domain ", generation, " is the live one");
+					log("sysmmu ", _name, ": domain ", generation, " is the live one");
 			} else {
-				warning("sysmmu dpu: domain ", generation, " is dead, ",
+				warning("sysmmu ", _name, ": domain ", generation, " is dead, ",
 				        foreign, " pages of another session are mapped "
 				        "(one session at a time)");
 			}
@@ -726,7 +812,7 @@ class Sysmmu::Io_mmu : public Driver::Io_mmu
 		                Driver::Io_mmu::Domain &domain) override
 		{
 			if (&domain != _live_domain)
-				error("sysmmu dpu: ", device.name(), " is acquired by a "
+				error("sysmmu ", _name, ": ", device.name(), " is acquired by a "
 				      "session without a live domain, its buffers are "
 				      "not mapped");
 
@@ -789,8 +875,8 @@ class Sysmmu::Io_mmu_factory : public Driver::Io_mmu_factory
 			catch (Sysmmu::Io_mmu::Unusable const &e) { reason = e.reason; }
 			catch (...) { }
 
-			error("sysmmu dpu: ", reason, ": the display runs without its "
-			      "SysMMU (", device.name(), ")");
+			error("sysmmu ", device.name(), ": ", reason, ": its devices run "
+			      "without translation");
 		}
 };
 
