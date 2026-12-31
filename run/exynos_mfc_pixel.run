@@ -1,0 +1,156 @@
+#
+# Video codec (MFC) of the Google Pixel 7
+#
+# The driver 'exynos_mfc' runs the vendor's MFC driver and serves the Vdec
+# service (src/driver/vdec/exynos_mfc). The test client 'test-vdec' decodes
+# streams of several codecs with it, in buffers of its own that the codec reads and
+# writes in place (imported into its address space by the platform driver).
+#
+# The streams, made by src/test/vdec/make_stream.py at build time, together
+# with the CRC-32 values and timestamps of ffmpeg's decode:
+#
+# - two of ffmpeg's test pattern in H.264, without and with B-frames, the
+#   second one also as Android decodes it, with the header in a buffer of its
+#   own and a flush after 10 frames
+# - the first 60 frames of the videos in contrib/vdec_videos, as far as they
+#   are there, taken from https://remotion.media (royalty-free)
+#
+# Each is decoded in a session of its own, then one of each codec at the same
+# time.
+#
+# The platform driver switches the codec's power domain and its SysMMUs on
+# when the driver acquires the device.
+#
+# The firmware is the vendor's /vendor/firmware/mfc_fw.bin, expected as
+# contrib/pixel_mfc_fw.bin (adb pull from a phone running Android).
+#
+# The test succeeded when the client logs "vdec test: PASS": each frame
+# decoded by the codec has the CRC of ffmpeg's decode and the timestamp of
+# its access unit.
+#
+
+assert {[have_board google_pixel7]}
+
+set mfc_fw [file join [genode_dir] contrib pixel_mfc_fw.bin]
+if {![file exists $mfc_fw]} {
+	puts stderr "Error: MFC firmware '$mfc_fw' missing, take it from"
+	puts stderr "       /vendor/firmware/mfc_fw.bin of a phone running Android"
+	exit 1
+}
+
+build {
+	core init lib/ld timer
+	driver/platform/gs201
+	driver/vdec/exynos_mfc
+	test/vdec
+}
+
+create_boot_directory
+
+file copy -force $mfc_fw [run_dir]/genode/mfc_fw.bin
+
+#
+# Test streams
+#
+set make_stream [file join [repository_contains src/test/vdec/make_stream.py] \
+                           src test vdec make_stream.py]
+set ffmpeg      [installed_command ffmpeg]
+set python      [installed_command python3]
+
+proc prepare { video name { attributes "" } } {
+	global make_stream python streams
+	append streams "    + stream | " \
+		[exec $python -I $make_stream $video [run_dir]/genode $name 60] \
+		"$attributes\n"
+}
+
+proc test_pattern { name size profile b_frames } {
+	global ffmpeg
+	set video [run_dir]/$name.mp4
+	exec $ffmpeg -y -loglevel error -f lavfi -i testsrc2=size=$size:rate=30 \
+	             -frames:v 30 -c:v libx264 -profile:v $profile -bf $b_frames \
+	             -g 30 -x264-params slices=1 $video
+	return $video
+}
+
+set streams ""
+
+prepare [test_pattern plain 352x288 baseline 0] plain
+prepare [test_pattern b_frames 320x240 main 2] b_frames
+append streams [string map { "name: b_frames" "name: b_frames | flush_at: 10" } \
+                           [lindex [split $streams \n] end-1]] "\n"
+
+foreach { file attributes } {
+	video.mp4           " | concurrent: yes"
+	video-h265.mp4      " | concurrent: yes"
+	video-opus.webm     " | concurrent: yes"
+	video-vp9-opus.webm " | concurrent: yes"
+	video-360p.mp4      ""
+	video-480p.mp4      ""
+	video-720p.mp4      ""
+	video-60fps.mp4     ""
+} {
+	set video [file join [genode_dir] contrib vdec_videos $file]
+	if {[file exists $video]} {
+		prepare $video [file rootname $file] $attributes
+	} else {
+		puts "Skip $file, not in contrib/vdec_videos (https://remotion.media/$file)"
+	}
+}
+
+install_config "
+config
++ parent-provides
+  + service ROM
+  + service IRQ
+  + service IO_MEM
+  + service PD
+  + service RM
+  + service CPU
+  + service LOG
+
++ default | caps: 100 | ram: 1M
+
++ start timer
+  + provides | + service Timer
+  + route | + any-service | + parent
+
++ start platform | caps: 1000 | ram: 32M | managing_system: yes
+  . 1.6 MiB of SysMMU tables per IOMMU (display and codec)
+  + binary gs201_platform
+  + provides
+    + service Platform
+    + service Dma
+  + config
+    + policy | label_prefix: exynos_mfc | info: yes | dma_import: yes
+      + device mfc
+  + route
+    + service Timer | + child timer
+    + any-service   | + parent
+
++ start exynos_mfc | caps: 1000 | ram: 400M
+  + provides | + service Vdec
+  + config
+    + firmware mfc_fw.bin | size: [file size $mfc_fw]
+  + route
+    + service ROM      | label: dtb | + parent | label: exynos_mfc-google_pixel7.dtb
+    + service Platform | + child platform
+    + service Dma      | + child platform
+    + service Timer    | + child timer
+    + any-service      | + parent
+
++ start test-vdec | caps: 1000 | ram: 500M
+  + config
+$streams  + route
+    + service Vdec | + child exynos_mfc
+    + any-service  | + parent
+-
+"
+
+copy_file [file join [repository_contains board/google_pixel7/devices] \
+                     board google_pixel7 devices] [run_dir]/genode/devices
+
+# the firmware is in the boot directory already
+build_boot_image [build_artifacts]
+
+run_genode_until forever
