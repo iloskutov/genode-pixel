@@ -1,0 +1,401 @@
+/dts-v1/;
+
+/*
+ * \brief  Device tree of the video codec (MFC) of the Google Pixel 7
+ * \author Ivan Loskutov
+ * \date   2026-12-14
+ *
+ * The node 'mfc' and its core 'MFC-0' are those of the vendor's device tree
+ * for the phone (gs201-b0.dtb, decompiled), with these changes:
+ *
+ * - Left out are the references that have no counterpart in the driver's
+ *   Linux emulation environment: the SysMMUs and their IOMMU group (the
+ *   platform driver drives them as IOMMU of the device 'mfc'), the clock
+ *   of the core (enabled with the power domain), and the S2MPU of the
+ *   firmware loader.
+ * - The core's 'iommu', 'ssmt' and 'sysreg' nodes stay: the driver needs
+ *   them, but reads the SysMMU registers only for dumps and uses the others
+ *   for the system-level cache only, which is off. Each gets a page of
+ *   dummy registers (lx_emul.c).
+ */
+
+/*
+ * SPDX-License-Identifier: GPL-2.0
+ */
+
+/ {
+	model = "GS201 PANTHER MP based on GS201";
+	#address-cells = <2>;
+	#size-cells = <1>;
+	compatible = "google,GS201 PANTHER", "google,GS201";
+	interrupt-parent = <&gic>;
+
+	mfc {
+		compatible = "samsung,exynos-mfc";
+		samsung,iommu-reserved-map = <0x00 0x00 0x10000000 0x00 0x10000000 0x100000>;
+		samsung,tzmp;
+		debug_mode = <0x00>;
+		nal_q_entry_size = <0x200>;
+		nal_q_dump_size = <0x178>;
+		nal_q = <0x01 0x00>;
+		skype = <0x01 0x00>;
+		black_bar = <0x00 0x00>;
+		color_aspect_dec = <0x01 0x00>;
+		static_info_dec = <0x01 0x00>;
+		color_aspect_enc = <0x01 0x00>;
+		static_info_enc = <0x01 0x180314>;
+		hdr10_plus = <0x01 0x180709>;
+		vp9_stride_align = <0x01 0x00>;
+		sbwc_uncomp = <0x01 0x190702>;
+		mem_clear = <0x01 0x00>;
+		wait_fw_status = <0x01 0x190122>;
+		wait_nalq_status = <0x01 0x191107>;
+		drm_switch_predict = <0x01 0x00>;
+		sbwc_enc_src_ctrl = <0x01 0x200110>;
+		average_qp = <0x01 0x201030>;
+		mv_search_mode = <0x01 0x201118>;
+		enc_idr_flag = <0x01 0x210614>;
+		min_quality_mode = <0x01 0x210629>;
+		hevc_pic_output_flag = <0x01 0x221109>;
+		metadata_interface = <0x01 0x200910>;
+		hdr10_plus_full = <0x01 0x200910>;
+		support_av1_dec = <0x00>;
+		av1_film_grain = <0x00 0x00>;
+		P010_decoding = <0x01>;
+		dithering_enable = <0x00>;
+		stride_align = <0x40>;
+		stride_type = <0x01>;
+		support_8K_cavlc = <0x01>;
+		support_10bit = <0x01>;
+		support_422 = <0x01>;
+		support_rgb = <0x01>;
+		support_sbwc = <0x01>;
+		support_sbwcl = <0x01>;
+		support_afbc = <0x01>;
+		sbwc_dec_max_width = <0x780>;
+		sbwc_dec_max_height = <0x440>;
+		sbwc_dec_hdr10_off = <0x01>;
+		max_hdr_win = <0x01>;
+		display_err_type = <0x02>;
+		enc_min_bit_cnt = <0x01>;
+		enc_param_num = <0x19>;
+		enc_param_addr = <0xf7b4 0xf7b8 0xf7b0 0xf798 0xfa2c 0xf790 0xfa34 0xfa38 0xfa3c 0xf7c0 0xf7c8 0xf7cc 0xfa60 0xfdd4 0xfddc 0xfb54 0xfb58 0xfba8 0xfd90 0xfd94 0xfd40 0xfd48 0xfd4c 0xfd50 0xfd80>;
+		enc_param_val = <0x100 0x100 0x00 0x4000 0x3fd00 0x00 0x00 0x2710 0x3e8 0x00 0x00 0x00 0x00 0x8050f215 0x00 0x3011 0x00 0x00 0x2d 0xa00 0x1d 0xf4240 0x33003300 0x02 0x01>;
+		bw_enc_h264 = <0xb190 0xdb30 0x2ba2>;
+		bw_enc_hevc = <0xb6a4 0xce1e 0x2623>;
+		bw_enc_hevc_10bit = <0xd269 0xfcf1 0x310c>;
+		bw_enc_vp8 = <0xfa00 0x106f6 0x57f6>;
+		bw_enc_vp9 = <0x11a86 0xe94e 0x4092>;
+		bw_enc_vp9_10bit = <0x2465d 0x1c0f0 0x7abb>;
+		bw_enc_mpeg4 = <0xae67 0xd81c 0x253b>;
+		bw_dec_h264 = <0x7f5d 0x864d 0x530f>;
+		bw_dec_hevc = <0x7515 0x70b3 0x4482>;
+		bw_dec_hevc_10bit = <0xce7b 0xb4a5 0x7a77>;
+		bw_dec_vp8 = <0x7000 0x7704 0x5734>;
+		bw_dec_vp9 = <0x47af 0x4a03 0x41ed>;
+		bw_dec_vp9_10bit = <0xa590 0x8694 0x7c16>;
+		bw_dec_av1 = <0x5ceb 0x4c72 0x3df0>;
+		bw_dec_av1_10bit = <0xa1bf 0x8aa2 0x7403>;
+		bw_dec_mpeg4 = <0x7b34 0x6318 0x3d9a>;
+		sbwc_bw_enc_h264 = <0x7b86 0x7db7 0x1b99>;
+		sbwc_bw_enc_hevc = <0x5dec 0x6b86 0x1700>;
+		sbwc_bw_enc_hevc_10bit = <0x7f9a 0x92da 0x2289>;
+		sbwc_bw_enc_vp8 = <0x7f9a 0x92da 0x2289>;
+		sbwc_bw_enc_vp9 = <0x5aec 0x6904 0x21fe>;
+		sbwc_bw_enc_vp9_10bit = <0xa53e 0xa09c 0x36e4>;
+		sbwc_bw_enc_mpeg4 = <0x7f9a 0x92da 0x2289>;
+		sbwc_bw_dec_h264 = <0x5ccd 0x48ab 0x3534>;
+		sbwc_bw_dec_hevc = <0x3bcd 0x3c1b 0x2827>;
+		sbwc_bw_dec_hevc_10bit = <0x5148 0x507a 0x3a14>;
+		sbwc_bw_dec_vp8 = <0x4333 0x4769 0x3452>;
+		sbwc_bw_dec_vp9 = <0x2b71 0x25db 0x2327>;
+		sbwc_bw_dec_vp9_10bit = <0x457b 0x3cde 0x384d>;
+		sbwc_bw_dec_mpeg4 = <0x49ec 0x3b75 0x24f6>;
+		dpb_sbwc_bw_enc_h264 = <0x8d86 0x8fb7 0x1b99>;
+		dpb_sbwc_bw_enc_hevc = <0x6ff6 0x7d90 0x1700>;
+		dpb_sbwc_bw_enc_hevc_10bit = <0xb615 0xc955 0x2289>;
+		dpb_sbwc_bw_enc_vp9 = <0x687b 0x7b0e 0x21fe>;
+		dpb_sbwc_bw_enc_vp9_10bit = <0xa53e 0xd717 0x36e4>;
+		num_mfc_freq = <0x05>;
+		mfc_freqs = <0x20b70 0x412f8 0x61a80 0x825f0 0xa2990>;
+		max_Kbps = <0x3c000 0x14000>;
+		qos_weight_h264_hevc = <0x64>;
+		qos_weight_vp8_vp9 = <0x64>;
+		qos_weight_other_codec = <0x19>;
+		qos_weight_3plane = <0x50>;
+		qos_weight_10bit = <0x4b>;
+		qos_weight_422 = <0x46>;
+		qos_weight_bframe = <0x32>;
+		qos_weight_num_of_ref = <0x3c>;
+		qos_weight_gpb = <0x32>;
+		qos_weight_num_of_tile = <0x4b>;
+		qos_weight_super64_bframe = <0x3c>;
+		core_balance = <0x64>;
+		iova_threshold = <0x00>;
+		idle_clk_ctrl = <0x00>;
+		enc_rgb_csc_by_fw = <0x01>;
+		#address-cells = <0x02>;
+		#size-cells = <0x01>;
+		ranges;
+		ip_ver = <0x15060000>;
+		security_ctrl = <0x01>;
+
+			MFC-0 {
+			compatible = "samsung,exynos-mfc-core";
+			id = <0x00>;
+			reg = <0x00 0x1c8d0000 0x10000>;
+			interrupts = <0x00 0x1f8 0x04>;
+			samsung,iommu-reserved-map = <0x00 0x10000000 0x100000>;
+			samsung,tzmp;
+			share_sysmmu = <0x00>;
+			axid_mask = <0xffff>;
+			mfc_fault_num = <0x00>;
+			trans_info_offset = <0x1004>;
+			llc = <0x00>;
+			need_llc_flush = <0x00>;
+			pt_id = "MFC";
+			num_default_qos_steps = <0x08>;
+			num_encoder_qos_steps = <0x08>;
+			max_mb = <0x53a1a9>;
+			mfc_freq_control = <0x01>;
+			mo_control = <0x01>;
+			bw_control = <0x01>;
+			#dma-address-cells = <0x01>;
+			#dma-size-cells = <0x01>;
+			dma-window = <0x00 0xffffffff>;
+			#address-cells = <0x02>;
+			#size-cells = <0x01>;
+			ranges;
+			ip_ver = <0x15060000>;
+
+				iommu {
+				reg = <0x00 0x1c870000 0x9000 0x00 0x1c8a0000 0x9000>;
+			};
+
+			ssmt {
+				reg = <0x00 0x1c8e4000 0x100 0x00 0x1c8f4000 0x100>;
+			};
+
+			sysreg {
+				reg = <0x00 0x1c820000 0x500>;
+			};
+
+				mfc_default_qos_table {
+
+					mfc_d_qos_variant_0 {
+					thrd_mb = <0x00>;
+					freq_mfc = <0x20b70>;
+					freq_int = <0x186a0>;
+					freq_mif = <0x66c88>;
+					mo_value = <0x00>;
+					mo_10bit_value = <0x00>;
+					mo_uhd_enc60_value = <0x00>;
+					bts_scen = "default";
+					time_fw = <0x80a>;
+				};
+
+					mfc_d_qos_variant_1 {
+					thrd_mb = <0x40bbb>;
+					freq_mfc = <0x412f8>;
+					freq_int = <0x30d40>;
+					freq_mif = <0x66c88>;
+					mo_value = <0x00>;
+					mo_10bit_value = <0x00>;
+					mo_uhd_enc60_value = <0x00>;
+					bts_scen = "default";
+					time_fw = <0x563>;
+				};
+
+					mfc_d_qos_variant_2 {
+					thrd_mb = <0x86b83>;
+					freq_mfc = <0x412f8>;
+					freq_int = <0x30d40>;
+					freq_mif = <0xa50a0>;
+					mo_value = <0x00>;
+					mo_10bit_value = <0x00>;
+					mo_uhd_enc60_value = <0x00>;
+					bts_scen = "default";
+					time_fw = <0x416>;
+				};
+
+					mfc_d_qos_variant_3 {
+					thrd_mb = <0x12583f>;
+					freq_mfc = <0x56ea0>;
+					freq_int = <0x510e0>;
+					freq_mif = <0xf78f0>;
+					mo_value = <0x01>;
+					mo_10bit_value = <0x00>;
+					mo_uhd_enc60_value = <0x00>;
+					bts_scen = "default";
+					time_fw = <0x2dc>;
+				};
+
+					mfc_d_qos_variant_4 {
+					thrd_mb = <0x1ccc67>;
+					freq_mfc = <0x71868>;
+					freq_int = <0x510e0>;
+					freq_mif = <0xf78f0>;
+					mo_value = <0x00>;
+					mo_10bit_value = <0x00>;
+					mo_uhd_enc60_value = <0x00>;
+					bts_scen = "default";
+					time_fw = <0x28f>;
+				};
+
+					mfc_d_qos_variant_5 {
+					thrd_mb = <0x1fdf2e>;
+					freq_mfc = <0xa21c0>;
+					freq_int = <0x510e0>;
+					freq_mif = <0x177bb8>;
+					mo_value = <0x01>;
+					mo_10bit_value = <0x00>;
+					mo_uhd_enc60_value = <0x00>;
+					bts_scen = "mfc_uhd";
+					time_fw = <0x1df>;
+				};
+
+					mfc_d_qos_variant_6 {
+					thrd_mb = <0x30cb3a>;
+					freq_mfc = <0xa21c0>;
+					freq_int = <0x82208>;
+					freq_mif = <0x177bb8>;
+					mo_value = <0x00>;
+					mo_10bit_value = <0x01>;
+					mo_uhd_enc60_value = <0x00>;
+					bts_scen = "mfc_uhd_10bit";
+					time_fw = <0x1bd>;
+				};
+
+					mfc_d_qos_variant_7 {
+					thrd_mb = <0x42ea0c>;
+					freq_mfc = <0xad958>;
+					freq_int = <0x82208>;
+					freq_mif = <0x177bb8>;
+					mo_value = <0x00>;
+					mo_10bit_value = <0x01>;
+					mo_uhd_enc60_value = <0x00>;
+					bts_scen = "mfc_8k_dec30";
+					time_fw = <0x1bd>;
+				};
+			};
+
+				mfc_encoder_qos_table {
+
+					mfc_e_qos_variant_0 {
+					thrd_mb = <0x00>;
+					freq_mfc = <0x20b70>;
+					freq_int = <0x186a0>;
+					freq_mif = <0x66c88>;
+					mo_value = <0x00>;
+					mo_10bit_value = <0x00>;
+					mo_uhd_enc60_value = <0x00>;
+					bts_scen = "default";
+					time_fw = <0x80a>;
+				};
+
+					mfc_e_qos_variant_1 {
+					thrd_mb = <0x40bbb>;
+					freq_mfc = <0x412f8>;
+					freq_int = <0x30d40>;
+					freq_mif = <0x66c88>;
+					mo_value = <0x00>;
+					mo_10bit_value = <0x00>;
+					mo_uhd_enc60_value = <0x00>;
+					bts_scen = "default";
+					time_fw = <0x563>;
+				};
+
+					mfc_e_qos_variant_2 {
+					thrd_mb = <0x86b83>;
+					freq_mfc = <0x412f8>;
+					freq_int = <0x30d40>;
+					freq_mif = <0xa50a0>;
+					mo_value = <0x00>;
+					mo_10bit_value = <0x00>;
+					mo_uhd_enc60_value = <0x00>;
+					bts_scen = "default";
+					time_fw = <0x416>;
+				};
+
+					mfc_e_qos_variant_3 {
+					thrd_mb = <0x12583f>;
+					freq_mfc = <0x56ea0>;
+					freq_int = <0x510e0>;
+					freq_mif = <0xf78f0>;
+					mo_value = <0x00>;
+					mo_10bit_value = <0x00>;
+					mo_uhd_enc60_value = <0x00>;
+					bts_scen = "default";
+					time_fw = <0x2dc>;
+				};
+
+					mfc_e_qos_variant_4 {
+					thrd_mb = <0x1ccc67>;
+					freq_mfc = <0x71868>;
+					freq_int = <0x510e0>;
+					freq_mif = <0xf78f0>;
+					mo_value = <0x00>;
+					mo_10bit_value = <0x00>;
+					mo_uhd_enc60_value = <0x00>;
+					bts_scen = "default";
+					time_fw = <0x28f>;
+				};
+
+					mfc_e_qos_variant_5 {
+					thrd_mb = <0x1fdf2e>;
+					freq_mfc = <0x82208>;
+					freq_int = <0x30d40>;
+					freq_mif = <0x177bb8>;
+					mo_value = <0x01>;
+					mo_10bit_value = <0x00>;
+					mo_uhd_enc60_value = <0x00>;
+					bts_scen = "default";
+					time_fw = <0x22f>;
+				};
+
+					mfc_e_qos_variant_6 {
+					thrd_mb = <0x2810e4>;
+					freq_mfc = <0xa21c0>;
+					freq_int = <0x510e0>;
+					freq_mif = <0x177bb8>;
+					mo_value = <0x00>;
+					mo_10bit_value = <0x00>;
+					mo_uhd_enc60_value = <0x01>;
+					bts_scen = "mfc_uhd";
+					time_fw = <0x1df>;
+				};
+
+					mfc_e_qos_variant_7 {
+					thrd_mb = <0x30cb3a>;
+					freq_mfc = <0xa21c0>;
+					freq_int = <0x82208>;
+					freq_mif = <0x177bb8>;
+					mo_value = <0x00>;
+					mo_10bit_value = <0x00>;
+					mo_uhd_enc60_value = <0x01>;
+					bts_scen = "mfc_uhd_10bit";
+					time_fw = <0x1bd>;
+				};
+			};
+
+				mfc_perf_boost_table {
+				num_cluster = <0x03>;
+				freq_cluster = <0x1a94b0 0x1cf610 0x163780>;
+				freq_mfc = <0xad958>;
+				freq_int = <0x82208>;
+				freq_mif = <0x29a810>;
+				bts_scen = "mfc_8k_dec30";
+			};
+		};
+	};
+
+
+	gic: interrupt-controller@10400000 {
+		compatible = "arm,gic-v3";
+		#interrupt-cells = <3>;
+		interrupt-controller;
+		reg = <0 0x10400000 0x10000>,
+		      <0 0x10440000 0x100000>;
+		interrupts = <1 9 4>;
+	};
+};
