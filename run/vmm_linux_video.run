@@ -1,0 +1,335 @@
+#
+# The Linux guest of the Waydroid VM with the video decoder (virtio-media) of
+# the VMM of goa-packages. The guest is the one of
+# repos/muesli/run/vmm_linux_av.run (kernel and read-only rootfs of the Yocto
+# build, 'init=/bin/sh', one command line for the shell on hvc0). It runs
+#
+# - ffmpeg with its V4L2 decoder on an H.264 stream,
+# - src/test/vdec_dummy/v4l2_decode.py on the access units of the stream: a
+#   client that acts as Android, with seeks and in Qemu with buffers of the
+#   VMM's GPU device ('v4l2-ctl --stream-mmap' does not
+#   work with the guest's driver of virtio-media, which polls with an error
+#   until the queue of the frames is started),
+# - on the phone, ffmpeg on the first 60 frames of the videos in
+#   contrib/vdec_videos (see run/exynos_mfc_pixel.run), as far as they exist,
+# - v4l2-compliance.
+#
+# The MD5 of the frames is compared with the one of ffmpeg's software decoder
+# on the host. The guest logs "video test: PASS" when all was right.
+#
+# Qemu has no codec: test-vdec_dummy checks the bitstream and returns the
+# frames of the host's decoder.
+#
+#   cd build/arm_v8a && make run/vmm_linux_video KERNEL=hw BOARD=virt_qemu_arm_v8a
+#   repos/pixel/tool/device_test vmm_linux_video 90
+#
+# WAYDROID_DEPLOY names the image directory of the Yocto build.
+#
+
+assert {[have_board virt_qemu_arm_v8a] || [have_board google_pixel7]}
+
+source [genode_dir]/repos/muesli/run/vmm_guest.inc
+
+set phone [have_board google_pixel7]
+
+set deploy [genode_dir]/../waydroid_linux/build/tmp/deploy/images/waydroid-vm-arm64
+if {[info exists ::env(WAYDROID_DEPLOY)]} { set deploy $::env(WAYDROID_DEPLOY) }
+
+set mfc_fw [genode_dir]/contrib/pixel_mfc_fw.bin
+set files [list $deploy/Image $deploy/waydroid-vm-image-waydroid-vm-arm64.rootfs.ext4]
+if {$phone} { lappend files $mfc_fw }
+
+foreach file $files {
+	if {![file exists $file]} {
+		puts stderr "Error: no $file"
+		exit 1 } }
+
+build [concat {
+	core init lib/ld timer server/log_terminal server/terminal_crosslink
+	test/terminal_expect_send server/vfs_block
+} [expr {$phone ? "driver/platform/gs201 driver/vdec/exynos_mfc" : "test/vdec_dummy"}] \
+  [expr {$phone ? "" : "server/nitpicker"}] [vmm_libs]]
+
+create_boot_directory
+vmm_guest_import
+
+set modules [run_dir]/genode
+set ffmpeg  [installed_command ffmpeg]
+
+#
+# Root file system of the guest without the parts the test does not need: the
+# phone's boot loader does not start an image of 220 MB (one of 180 MB works)
+#
+proc make_rootfs { from to } {
+	set dir [run_dir]/rootfs
+	exec mkdir $dir
+	# without root, it complains about the owner of each file
+	catch { exec [installed_command debugfs] -R "rdump / $dir" $from 2>@1 }
+	exec rm -rf $dir/usr/share $dir/usr/include {*}[glob $dir/usr/lib/libgallium*]
+	exec find $dir -name __pycache__ -prune -exec rm -rf "{}" +
+	exec truncate -s [expr {[lindex [exec du -sm $dir] 0]*11/10 + 8}]M $to
+	exec [installed_command mke2fs] -q -t ext4 -O ^has_journal -m 0 -d $dir $to
+	exec rm -rf $dir
+}
+
+# fill the last page of a script, the zeros of a boot module are no commands
+proc write_script { name content } {
+	global modules
+	set size [string length $content]
+	set fd [open $modules/$name w]
+	puts -nonewline $fd $content[string repeat "\n" [expr {-$size % 4096}]]
+	close $fd }
+
+#
+# Test stream, no B frames: the dummy takes the frames in decoding order. The
+# size is no multiple of the macro blocks.
+#
+set width  426
+set height 238
+set frames 30
+
+exec $ffmpeg -y -loglevel error -f lavfi -i testsrc2=size=${width}x${height}:rate=30 \
+             -frames:v $frames -pix_fmt yuv420p -c:v libx264 -bf 0 -x264-params slices=1 \
+             -f h264 $modules/stream
+exec $ffmpeg -y -loglevel error -i $modules/stream -f rawvideo -pix_fmt nv12 [run_dir]/frames
+set md5 [lindex [exec md5sum [run_dir]/frames] 0]
+if {!$phone} { file copy -force [run_dir]/frames $modules/frames }
+file delete [run_dir]/frames
+
+# each access unit with a header, as for 'v4l2-ctl --stream-from-hdr'
+set in  [open $modules/stream rb]
+set out [open $modules/framed wb]
+foreach size [exec [installed_command ffprobe] -loglevel error -f h264 $modules/stream \
+                   -show_entries packet=size -of csv=p=0] {
+	puts -nonewline $out [binary format a4Ia* Vhdr $size [read $in $size]] }
+close $in
+close $out
+
+set fd [open [genode_dir]/repos/pixel/src/test/vdec_dummy/v4l2_decode.py]
+write_script v4l2_decode.py [read $fd]
+close $fd
+
+#
+# Script of the guest, the files are block devices in the order of 'disks'
+#
+# The known failures of v4l2-compliance have a reason outside the device: the
+# guest's driver offers G_PARM for each device, and the only control
+# (V4L2_CID_MIN_BUFFERS_FOR_CAPTURE) cannot be enumerated, as with the
+# reference devices of virtio-media.
+#
+set disks { rootfs.ext4 commands stream framed v4l2_decode.py }
+
+set commands {
+mount -t proc p /proc
+mount -t sysfs s /sys
+mount -t tmpfs t /tmp
+
+check() {
+	if [ "$2" = "$3" ]; then echo "$1: OK"; else echo "$1: FAIL, $2"; failed=1; fi
+}
+
+decode() {
+	read start _ < /proc/uptime
+	md5=$(ffmpeg -v error -c:v $2_v4l2m2m $5 -i $3 -an -frames:v 60 \
+	             -fps_mode passthrough -c:v rawvideo -pix_fmt nv12 -f md5 -)
+	read end _ < /proc/uptime
+	echo "$1: from $start to $end s"
+	check "$1" "$md5" "MD5=$4"
+	ffmpeg -v error -c:v $2_v4l2m2m $5 -i $3 -an -frames:v 60 -fps_mode passthrough \
+	       -c:v rawvideo -pix_fmt nv12 -f null -
+	read start _ < /proc/uptime
+	echo "$1: without MD5 from $end to $start s"
+}
+}
+
+append commands "
+decode ffmpeg h264 /dev/vdc $md5 '-f h264'
+python3 /dev/vde /dev/vdd $frames $md5 > /tmp/log 2>&1
+cat /tmp/log
+check v4l2_decode \"\$(grep -c ': OK' /tmp/log)\" [expr {$phone ? 4 : 6}]
+"
+
+if {$phone} {
+	foreach {file codec} {
+		video.mp4           h264
+		video-h265.mp4      hevc
+		video-opus.webm     vp8
+		video-vp9-opus.webm vp9
+	} {
+		set video [genode_dir]/contrib/vdec_videos/$file
+		if {![file exists $video]} {
+			puts "Skip $file, not in contrib/vdec_videos (https://remotion.media/$file)"
+			continue }
+
+		# the guest finds no index at the end of an MP4 file, as the disk is larger
+		exec $ffmpeg -y -loglevel error -i $video -an -frames:v 60 -c:v copy \
+		             -f matroska $modules/$file
+
+		# without a conversion of the full range some of the videos have
+		set video_md5 [exec $ffmpeg -loglevel error -i $modules/$file \
+		                    -fps_mode passthrough -vf scale=in_range=full:out_range=full,format=nv12 \
+		                    -c:v rawvideo -f md5 -]
+		regsub {MD5=} $video_md5 {} video_md5
+		append commands "decode $file $codec /dev/vd[format %c [expr {97 + [llength $disks]}]] $video_md5\n"
+		lappend disks $file
+	}
+}
+
+append commands {
+v4l2-compliance -d /dev/video0 > /tmp/log
+grep -E 'fail:|FAIL|Total' /tmp/log
+check compliance "$(grep -c Total /tmp/log) $(grep FAIL /tmp/log | grep -cvF \
+	-e VIDIOC_G/S_PARM -e VIDIOC_G/S/TRY_EXT_CTRLS -e 'VIDIOC_(UN)SUBSCRIBE_EVENT')" "1 0"
+
+if [ "$failed" ]; then echo "video test: FAIL"; else echo "video test: PASS"; fi
+poweroff -f
+}
+write_script commands $commands
+
+# the GPU device, on softpipe in Qemu
+set gpu_device ""
+set gpu_route  ""
+if {!$phone} {
+	set gpu_device "    + virtio_device gpu0 | type: gpu | virgl: yes | width: 640 | height: 480\n"
+	set gpu_route  "    + service Gui      | + child nitpicker\n"
+}
+
+set block_policies ""
+set block_devices  ""
+set block_roms     ""
+set letter 97
+foreach file $disks {
+	set name vd[format %c $letter]
+	incr letter
+	# block devices of the guest have a multiple of 512 bytes
+	if {$file ne "rootfs.ext4"} { exec truncate -s %512 $modules/$file }
+	append block_roms     "      + rom $file\n"
+	append block_policies "    + policy | label_suffix: $name | file: /$file | block_size: 512 | writeable: no\n"
+	append block_devices  "    + virtio_device $name | type: block\n"
+}
+
+if {$phone} {
+	set vdec {
++ start platform | caps: 1000 | ram: 32M | managing_system: yes
+  + binary gs201_platform
+  + provides
+    + service Platform
+    + service Dma
+  + config
+    + policy | label_prefix: vdec | info: yes | dma_import: yes
+      + device mfc
+  + route
+    + service Timer | + child timer
+    + any-service   | + parent
+
++ start vdec | caps: 1000 | ram: 400M
+  + binary exynos_mfc
+  + provides | + service Vdec
+  + config
+    + firmware mfc_fw.bin | size: }
+	append vdec [file size $mfc_fw] {
+  + route
+    + service ROM      | label: dtb | + parent | label: exynos_mfc-google_pixel7.dtb
+    + service Platform | + child platform
+    + service Dma      | + child platform
+    + service Timer    | + child timer
+    + any-service      | + parent
+}
+} else {
+	set vdec [string cat {
++ start nitpicker | caps: 200 | ram: 4M
+  + provides
+    + service Gui
+    + service Capture
+    + service Event
+  + config
+    + capture
+    + domain default | layer: 1 | content: client | label: no
+    + default-policy | domain: default
+  + route
+    + service Timer | + child timer
+    + any-service   | + parent
+
++ start vdec | caps: 500 | ram: 20M
+  + binary test-vdec_dummy
+  + provides | + service Vdec
+  + config | width: } $width { | height: } $height {
+  + route | + any-service | + parent
+}] }
+
+install_config [string cat {
+config
++ parent-provides} [vmm_guest_parent_provides] {
+
++ default | caps: 100 | ram: 1M
+
++ start timer
+  + provides | + service Timer
+  + route | + any-service | + parent
+
++ start log_terminal | ram: 2M
+  + provides | + service Terminal
+  + route | + any-service | + parent
+
++ start terminal_crosslink
+  + provides | + service Terminal
+  + route | + any-service | + parent
+
++ start vfs_block | caps: 200 | ram: 8M
+  + provides | + service Block
+  + config
+    + vfs
+} $block_roms $block_policies {
+  + route | + any-service | + parent
+} $vdec {
++ start shell
+  + binary test-terminal_expect_send
+  + config | expect: vmshready | verbose: yes | send: sh /dev/vdb
+  + route
+    + service Terminal | + child terminal_crosslink
+    + any-service      | + parent
+
++ start vmm | caps: 4000 | ram: 1300M
+  + config | kernel_rom: linux | ram_size: 384M | cpu_count: 1
+  |          cpu_type: arm,cortex-a53 | gic_version: 3
+  |          bootargs: root=/dev/vda ro console=hvc0 quiet init=/bin/sh PS1=vmshready
+    + vfs
+      + dir dev
+        + log
+        + jitterentropy random
+    + libc | stdout: /dev/log | stderr: /dev/log | rng: /dev/random
+} $block_devices $gpu_device {    + virtio_device hvc0  | type: console
+    + virtio_device video | type: media
+  + route
+} $gpu_route {    + service Terminal | label: earlycon | + child log_terminal
+    + service Terminal | label: hvc0     | + child terminal_crosslink
+    + service Timer    | + child timer
+    + service Block    | + child vfs_block
+    + service Vdec     | + child vdec
+    + service ROM      | label: mesa26_gpu.lib.so | + parent | label: mesa26_gpu-softpipe.lib.so
+    + any-service      | + parent
+-}]
+
+if {$phone} {
+	copy_file [genode_dir]/repos/pixel/board/google_pixel7/devices $modules/devices
+	file copy -force $mfc_fw $modules/mfc_fw.bin }
+
+make_rootfs $deploy/waydroid-vm-image-waydroid-vm-arm64.rootfs.ext4 $modules/rootfs.ext4
+
+# the file of the deploy directory is a symlink
+exec cp -fL --remove-destination $deploy/Image bin/linux
+build_boot_image [list {*}[build_artifacts] linux]
+exec rm -f bin/linux
+
+if {$phone} { run_genode_until forever }
+
+append qemu_args " -nographic -cpu neoverse-n1"
+
+run_genode_until {\[init -> vmm\] guest: system off} 120
+
+grep_output {video test: PASS|input matches the stream}
+if {![regexp "$frames access units, input matches the stream" $output]
+ || ![regexp {video test: PASS} $output]} {
+	puts stderr "Error: vmm_linux_video failed"
+	exit 1 }
+puts "vmm_linux_video: PASS"
