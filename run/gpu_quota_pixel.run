@@ -1,0 +1,108 @@
+#
+# The clients of the GPU driver pay for their GPU memory
+#
+# Three instances of test-gpu_quota allocate buffer objects and a tiler heap
+# at the same time and check their own RAM quota, a fourth one refuses to pay.
+# The driver has less RAM than two of them allocate each.
+#
+#   make run/gpu_quota_pixel KERNEL=hw BOARD=google_pixel7
+#
+
+assert {[have_board google_pixel7]}
+
+set mali_fw   [exec [genode_dir]/tool/ports/current --no-print-directory mali_firmware]/mali_csffw.bin
+
+if {![file isfile $mali_fw]} {
+	puts stderr "Error: firmware missing, execute 'tool/ports/prepare_port mali_firmware'"
+	exit 1
+}
+
+build {
+	core init lib/ld timer
+	driver/platform/gs201
+	driver/gpu/panthor
+	test/gpu_quota
+}
+
+create_boot_directory
+
+install_config {
+config
++ parent-provides
+  + service ROM
+  + service IRQ
+  + service IO_MEM
+  + service PD
+  + service RM
+  + service CPU
+  + service LOG
+
++ default | caps: 100 | ram: 1M
+
++ start timer
+  + provides | + service Timer
+  + route | + any-service | + parent
+
++ start platform | caps: 400 | ram: 4M | managing_system: yes
+  + binary gs201_platform
+  + provides
+    + service Platform
+    + service Dma
+  + config
+    + policy | label_prefix: panthor_gpu | info: yes
+      + device gpu
+  + route
+    + service Timer | + child timer
+    + any-service   | + parent
+
++ start panthor_gpu | caps: 800 | ram: 96M
+  + provides | + service Gpu
+  + config | dtb: panthor-google_pixel7.dtb
+  + route
+    + service Timer    | + child timer
+    + service Platform | + child platform
+    + service Dma      | + child platform
+    + any-service      | + parent
+
++ start small | caps: 150 | ram: 120M
+  + binary test-gpu_quota
+  + config | objects: 20 | object_size: 2M | rounds: 10 | hold_ms: 300
+  + route
+    + service Timer | + child timer
+    + service Gpu   | + child panthor_gpu
+    + any-service   | + parent
+
++ start medium | caps: 150 | ram: 300M
+  + binary test-gpu_quota
+  + config | objects: 200 | object_size: 1M | rounds: 6 | hold_ms: 700
+  + route
+    + service Timer | + child timer
+    + service Gpu   | + child panthor_gpu
+    + any-service   | + parent
+
++ start large | caps: 150 | ram: 900M
+  + binary test-gpu_quota
+  + config | objects: 50 | object_size: 16M | rounds: 4 | hold_ms: 1000
+  + route
+    + service Timer | + child timer
+    + service Gpu   | + child panthor_gpu
+    + any-service   | + parent
+
++ start refuse | caps: 150 | ram: 8M
+  + binary test-gpu_quota
+  + config | object_size: 8M | rounds: 8 | hold_ms: 300 | refuse: yes
+  + route
+    + service Timer | + child timer
+    + service Gpu   | + child panthor_gpu
+    + any-service   | + parent
+-
+}
+
+copy_file [file join [repository_contains board/google_pixel7/devices] \
+                     board google_pixel7 devices] [run_dir]/genode/devices
+
+copy_file $mali_fw [run_dir]/genode/mali_csffw.bin
+
+build_boot_image [build_artifacts]
+
+run_genode_until forever
