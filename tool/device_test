@@ -58,15 +58,15 @@
 #   build.log         output of make
 #   serial.log        the serial capture, unchanged
 #   serial.NN.*.log   the capture split per boot (tool/split_serial_log)
-#   logcat.log        'adb logcat' of an image with adb (serial number
-#                     G-genode, e.g. the demos of repos/muesli), empty
-#                     without; each connection starts with a line "---"
+#   logcat.log        'adb logcat' of an image with adb (serial number G-
+#                     and the phone's own, e.g. the demos of repos/muesli),
+#                     empty without; each connection starts with a line "---"
 #
 # adb runs with its native USB back end (ADB_LIBUSB=0), which the PC's adb 35
 # needs to see the image's adb. The tool restarts the adb server for that
 # when it boots an image. fastboot and adb run without ANDROID_SERIAL, which
-# both read: with the image's G-genode in it, fastboot would wait for ever,
-# as the boot loader shows the phone's own serial number.
+# both read: with the image's G-<number> in it, fastboot would wait for ever,
+# as the boot loader shows the number without the prefix.
 #
 # Environment:
 #
@@ -205,20 +205,27 @@ in_fastboot()
 	fi
 }
 
-# Android over USB, not the adb of a Genode image (serial number G-genode)
+# Android over USB, not the adb of a Genode image (serial number G-...)
 # and not a device connected over TCP (serial <address>:<port>, e.g. the
 # adb over WiFi of MüesliOS)
 in_adb()
 {
 	adb devices 2>/dev/null | awk -v want="${PHONE_SERIAL:-}" '
-		NR > 1 && $2 == "device" && $1 != "G-genode" && $1 !~ /:/ && (want == "" || $1 == want) { found = 1 }
+		NR > 1 && $2 == "device" && $1 !~ /^G-/ && $1 !~ /:/ && (want == "" || $1 == want) { found = 1 }
 		END { exit !found }'
 }
 
-# a running MüesliOS image (adb serial G-genode)
+# adb serial number of a running MüesliOS image: G- and the phone's own, or
+# G-genode of an older image
+mueslios_serial()
+{
+	timeout 5 adb devices 2>/dev/null | awk -v want="${PHONE_SERIAL:-}" '
+		$2 == "device" && $1 ~ /^G-/ && (want == "" || $1 == "G-" want || $1 == "G-genode") { print $1; exit }'
+}
+
 in_mueslios()
 {
-	timeout 5 adb -s G-genode get-state 2>/dev/null | grep -q device
+	[ -n "$(mueslios_serial)" ]
 }
 
 wait_fastboot()
@@ -252,9 +259,10 @@ start_logcat()
 	adb kill-server >/dev/null 2>&1
 	(
 		while :; do
-			adb -s G-genode wait-for-device >/dev/null 2>&1 || sleep 1
+			serial=$(mueslios_serial)
+			[ -n "$serial" ] || { sleep 1; continue; }
 			echo "--- adb logcat $(date +%T)" >> "$RUN_DIR/logcat.log"
-			adb -s G-genode logcat >> "$RUN_DIR/logcat.log" 2>/dev/null
+			adb -s "$serial" logcat >> "$RUN_DIR/logcat.log" 2>/dev/null
 			sleep 1
 		done
 	) 9>&- &
@@ -486,7 +494,7 @@ adb)
 	;;
 mueslios)
 	log "Phone runs MüesliOS, rebooting into the boot loader (leaves the storage first)"
-	timeout 60 adb -s G-genode shell lf reboot bootloader --yes >> "$RUN_DIR/run.log" 2>&1
+	timeout 60 adb -s "$(mueslios_serial)" shell lf reboot bootloader --yes >> "$RUN_DIR/run.log" 2>&1
 	wait_fastboot 180 || { log "Error: phone not in fastboot mode after 180s"; exit 1; }
 	log "Phone in fastboot mode"
 	;;
