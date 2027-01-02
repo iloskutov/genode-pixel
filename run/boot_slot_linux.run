@@ -1,0 +1,162 @@
+#
+# boot_slot on Linux: a disk with the partitions of the phone's unit 'sdd',
+# its devinfo with slot b active and unconfirmed. Requests confirm slot b
+# twice, then switch to slot a twice. The report 'boot_unit' comes back as the
+# ROM of the same name, as if the storage driver had enabled the unit.
+# Afterwards the host compares the disk with the original: only the bytes of
+# the two slots differ.
+#
+#   make run/boot_slot_linux KERNEL=linux BOARD=linux
+#
+
+assert {[have_spec linux]}
+
+build {
+	core init timer lib/ld lib/vfs
+	server/lx_fs server/vfs_block server/part_block server/report_rom
+	server/dynamic_rom app/boot_slot
+}
+
+create_boot_directory
+
+install_config {
+config
++ parent-provides
+  + service ROM
+  + service PD
+  + service RM
+  + service CPU
+  + service LOG
+
++ default | caps: 120 | ram: 2M
+
++ default-route
+  + any-service
+    + parent
+    + any-child
+
++ start timer
+  + provides | + service Timer
+
++ start lx_fs | caps: 200 | ram: 4M | ld: no
+  + provides | + service File_system
+  + config
+    + default-policy | root: /images | writeable: yes
+
++ start vfs_block | caps: 200 | ram: 8M
+  + provides | + service Block
+  + config
+    + vfs | + fs | buffer_size: 1M
+    + default-policy | file: /sdd.img | block_size: 4096 | writeable: yes
+
++ start report_rom
+  + provides
+    + service Report
+    + service ROM
+  + config | verbose: yes
+    + policy | label: boot_slot -> boot_unit | report: boot_slot -> boot_unit
+
++ start request | ram: 4M
+  + binary dynamic_rom
+  + provides | + service ROM
+  + config | verbose: no
+    + rom request
+      + inline
+        + boot_slot | seq: 4 | confirm: yes
+      + sleep | milliseconds: 3000
+      + inline
+        + boot_slot | seq: 5 | confirm: yes
+      + sleep | milliseconds: 3000
+      + inline
+        + boot_slot | seq: 6 | switch_to: a
+      + sleep | milliseconds: 3000
+      + inline
+        + boot_slot | seq: 7 | switch_to: a
+      + sleep | milliseconds: 3000
+      + inline
+        + boot_slot | seq: 8 | switch_to: c
+      + sleep | milliseconds: 100000
+
++ start boot_part
+  + binary part_block
+  + provides | + service Block
+  + config
+    + policy | label_prefix: boot_slot | partition: 1 | writeable: yes
+  + route
+    + service Block | + child vfs_block
+    + any-service
+      + parent
+      + any-child
+
++ start boot_slot
+  + route
+    + service Block | + child boot_part
+    + service ROM | label: request | + child request
+    + service ROM | label: boot_unit | + child report_rom
+    + any-service
+      + parent
+      + any-child
+-
+}
+
+set fd [open [run_dir]/genode/boot_config w]
+puts $fd "androidboot.bootreason:=reboot"
+puts $fd "androidboot.slot_suffix:=_b"
+close $fd
+
+build_boot_image [build_artifacts]
+
+set images [run_dir]/genode/images
+exec rm -rf $images
+exec mkdir $images
+exec truncate -s 4M $images/sdd.img
+exec sfdisk --quiet --sector-size 4096 $images/sdd.img << "label: gpt\nfirst-lba: 6\nstart=6, size=2, name=\"devinfo\"\nstart=8, size=2, name=\"pinfo\"\n"
+
+proc patch { file offset bytes } {
+	set fd [open $file r+b]
+	seek $fd $offset
+	puts -nonewline $fd [binary format H* $bytes]
+	close $fd
+}
+
+# "DEVI", version 3.3; slot a confirmed, slot b active with 2 tries;
+# other data behind the slots
+patch $images/sdd.img [expr 6*4096]       "4445564903000300"
+patch $images/sdd.img [expr 6*4096 + 48]  "0002000002040000"
+patch $images/sdd.img [expr 6*4096 + 100] "a5a5a5a5"
+exec cp $images/sdd.img $images/orig.img
+
+run_genode_until {seq: 8[^\n]*\n(.*\n){3}} 40
+
+foreach pattern {
+	{seq: 4 \| running: b\s}
+	{seq: 6 \| running: b \| boot_unit: a\s}
+	{seq: 7 \| running: b \| boot_unit: a\s}
+	{seq: 8 \| error: no such slot}
+} {
+	if {![regexp $pattern $output]} {
+		puts stderr "missing: $pattern"
+		exit 1 }
+}
+
+# a slot that is confirmed or active already is not written again
+foreach pattern { {confirm slot b} {switch to slot a} } {
+	if {[regexp -all $pattern $output] != 1} {
+		puts stderr "not exactly once: $pattern"
+		exit 1 }
+}
+
+# slot a: 3 tries, active, unconfirmed; slot b: successful, not active
+catch { exec cmp -l $images/sdd.img $images/orig.img } diff
+set base [expr 6*4096 + 48 + 1]
+set changes { }
+foreach line [split $diff "\n"] {
+	if {[regexp {^ *(\d+) +([0-7]+) +([0-7]+)$} $line - at new old]} {
+		lappend changes "[expr $at - $base]:$old>$new" } }
+
+if {$changes != "0:0>3 1:2>4 5:4>2"} {
+	puts stderr "unexpected changes of the disk: $changes"
+	exit 1 }
+
+exec rm -rf $images
+puts "boot_slot: PASS"

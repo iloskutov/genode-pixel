@@ -1,0 +1,44 @@
+
+The boot_slot component shows the boot slots of the Pixel 7, confirms the
+running one and switches to the other one. The boot loader starts an
+unconfirmed slot only a few times (3 after a switch), then it takes the other
+slot. Android confirms its slot after each update, a Genode image has to do it
+as well to stay the one that is booted.
+
+
+Sessions
+~~~~~~~~
+
+:Block: the partition 'devinfo' of the storage unit 'sdd', writeable. The
+  other partitions of this unit hold data of the one phone that is in no
+  factory image: a 'part_block' in between should grant 'devinfo' only.
+
+:ROM 'boot_config': the boot loader's options (a ROM of core), of which
+  'androidboot.slot_suffix' names the running slot. An image started with
+  'fastboot boot' gets the name of the active slot.
+
+:ROM 'request': performed if 'seq' changes, a request that exists at the start
+  is ignored. It confirms the running slot or switches to one:
+
+! boot_slot | seq: 1 | confirm: yes
+! boot_slot | seq: 2 | switch_to: a
+
+:Report 'state': the slots, the slot whose boot loader the storage starts
+  ('boot_unit'), 'seq' of the last request, and 'error' if it failed. A switch
+  is reported once the storage driver has done its part:
+
+! boot_slot | seq: 1 | running: b | boot_unit: b
+! + slot a | active: no  | successful: yes | unbootable: no | tries: 0
+! + slot b | active: yes | successful: yes | unbootable: no | tries: 2
+
+:Report 'boot_unit' and ROM 'boot_unit': the unit of the storage with the boot
+  loader, asked of the driver 'exynos_ufs' and enabled by it, 1 for slot a, 2
+  for slot b:
+
+! boot_unit | enabled: 1
+
+To confirm a slot, the component sets its flag 'successful'. To switch, it
+makes the slot the active one, unconfirmed with 3 tries. All other data of the
+block stays as it is, and nothing is written if the slot is confirmed or
+active already. Android's boot control also burns the anti-rollback fuses when
+it confirms a slot, this component does not.
