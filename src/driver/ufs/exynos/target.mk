@@ -19,7 +19,7 @@ INC_DIR += $(PRG_DIR)/compat
 
 SRC_CC  += main.cc genode_block.cc
 SRC_CC  += lx_emul/shared_dma_buffer.cc
-SRC_C   += block.c dummies.c
+SRC_C   += block.c boot_unit.c dummies.c
 SRC_C   += $(notdir $(wildcard $(PRG_DIR)/generated_dummies.c))
 SRC_C   += lx_emul/shadow/drivers/clk/clkdev.c
 SRC_C   += lx_emul/shadow/drivers/clk/clk-devres.c

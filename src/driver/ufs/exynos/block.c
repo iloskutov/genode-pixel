@@ -32,6 +32,8 @@
 #include <lx_user/init.h>
 #include <lx_user/io.h>
 
+#include "boot_unit.h"
+
 
 /* defined in genode_block.cc */
 void genode_block_announce_device_with_block_size(const char *          name,
@@ -124,6 +126,7 @@ int blk_register_queue(struct gendisk * disk)
 		get_capacity(disk) >> (block_size_log2 - SECTOR_SHIFT),
 		block_size_log2);
 	gendisks[idx] = disk;
+	lx_user_boot_unit_device(disk);
 	return 0;
 }
 
@@ -323,4 +326,7 @@ void lx_user_init(void)
 	int pid = kernel_thread(block_poll_sessions, NULL,
 	                        CLONE_FS | CLONE_FILES);
 	lx_user_task = find_task_by_pid_ns(pid, NULL);;
+
+	if (genode_boot_unit_used())
+		lx_user_boot_unit_init();
 }

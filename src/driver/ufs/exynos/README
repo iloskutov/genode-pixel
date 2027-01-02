@@ -7,10 +7,17 @@ of the unit (4 KiB), and reports them if configured with 'report: yes'.
 The driver does not handle partitions. The inline encryption of the vendor's
 driver is not built. It needs the ports 'pixel_linux' and 'google_soc_gs'.
 
-Block sessions are assigned to units by policies, e.g.:
+Block sessions are assigned to units by policies. The driver announces its
+service once all units that the policies name are attached, e.g.:
 
 ! + config | report: yes
 !   + default-policy | device: sda | writeable: no
+
+With 'boot_unit: yes' in the config, the driver reports the boot unit that
+the storage device has enabled, 1 or 2 (the boot loaders of the slots a and
+b), and enables the one the ROM 'boot_unit' asks for. Both have the format:
+
+! boot_unit | enabled: 1
 
 The scenario 'run/exynos_ufs_pixel' reads the first 256 MiB of 'sda' via
 'block_tester' without writing to the storage:
