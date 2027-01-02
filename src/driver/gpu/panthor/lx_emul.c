@@ -90,7 +90,7 @@ int __register_chrdev(unsigned int major, unsigned int baseminor,
  * Local variant of dde_linux's 'lx_emul/shmem_file.h': one buffer per
  * object, never swapped. Differences: the buffer comes from
  * 'emul_buffer_alloc' with the class the creating task announced
- * ('emul_shmem_class_for_current'), and 'fput' knows the other kinds of
+ * ('emul_shmem_origin'), and 'fput' knows the other kinds of
  * files of this driver (sync files, syncobj files).
  */
 
@@ -102,18 +102,6 @@ int __register_chrdev(unsigned int major, unsigned int baseminor,
 /* marks the files created by 'shmem_file_setup' */
 static struct file_operations const _shmem_fops;
 
-static struct task_struct     *_shmem_class_task;
-static enum emul_buffer_class  _shmem_class = EMUL_BUFFER_KERNEL;
-static unsigned                _shmem_owner;
-
-
-void emul_shmem_class_for_current(enum emul_buffer_class buffer_class, unsigned owner)
-{
-	_shmem_class_task = (buffer_class == EMUL_BUFFER_KERNEL) ? NULL : current;
-	_shmem_class      = buffer_class;
-	_shmem_owner      = owner;
-}
-
 
 struct file *shmem_file_setup(char const *name, loff_t size,
                               unsigned long flags)
@@ -123,6 +111,8 @@ struct file *shmem_file_setup(char const *name, loff_t size,
 	struct address_space     *mapping;
 	struct emul_shmem_buffer *buffer;
 	loff_t const nrpages = DIV_ROUND_UP(size, PAGE_SIZE);
+
+	struct emul_shmem_origin const *origin = current->journal_info;
 
 	if (!size)
 		return (struct file *)ERR_PTR(-EINVAL);
@@ -143,12 +133,10 @@ struct file *shmem_file_setup(char const *name, loff_t size,
 	if (!buffer)
 		goto err_buffer;
 
-	buffer->buffer_class = (_shmem_class_task == current) ? _shmem_class
-	                                                      : EMUL_BUFFER_KERNEL;
-	buffer->owner        = (_shmem_class_task == current) ? _shmem_owner : 0;
+	buffer->buffer_class = origin ? origin->buffer_class : EMUL_BUFFER_KERNEL;
 
 	buffer->dataspace = emul_buffer_alloc(nrpages * PAGE_SIZE, buffer->buffer_class,
-	                                      buffer->owner);
+	                                      origin ? origin->owner : 0);
 	if (!buffer->dataspace)
 		goto err_dataspace;
 
@@ -209,7 +197,7 @@ static void _free_shmem_file(struct file *file)
 	if (mapping) {
 		struct emul_shmem_buffer *buffer = mapping->i_private_data;
 
-		emul_buffer_free(buffer->dataspace, buffer->buffer_class, buffer->owner);
+		emul_buffer_free(buffer->dataspace, buffer->buffer_class);
 
 		kfree(buffer);
 		kfree(mapping);

@@ -22,9 +22,12 @@
  * class is a property of the single object: the kernel's objects never
  * become cached.
  *
- * The objects of a client of protocol 1.2 are carved out of larger
- * dataspaces of that client, one set per class ('Chunk', emul.h,
- * 'emul_buffer_pool_open'); the others have a dataspace of their own.
+ * The objects of a client are carved out of larger dataspaces of that
+ * client, one set per class ('Chunk'). They come from a Dma session of the
+ * client's own ('Pool'), which the client's Gpu session pays for. A Dma
+ * session never gives back quota while it exists, so the memory returns to
+ * the client when its session is closed. The driver's own objects have
+ * dataspaces of their own and are paid by the driver.
  */
 
 /*
@@ -35,11 +38,13 @@
 #include <util/list.h>
 #include <base/allocator_avl.h>
 #include <lx_kit/env.h>
+#include <dma_session/connection.h>
 #include <lx_kit/dma_buffer.h>
 #include <lx_emul/alloc.h>
 #include <lx_emul/page_virt.h>
 
 #include "emul.h"
+#include "funding.h"
 #include "shared_buffer.h"
 
 /*
@@ -69,13 +74,6 @@ static bool _cached(enum emul_buffer_class buffer_class)
 }
 
 
-static Lx_kit::Mem_allocator &_allocator(enum emul_buffer_class buffer_class)
-{
-	return _cached(buffer_class) ? Lx_kit::env().memory
-	                             : Lx_kit::env().uncached_memory;
-}
-
-
 extern "C" int emul_buffer_cached(enum emul_buffer_class buffer_class)
 {
 	return _cached(buffer_class);
@@ -87,21 +85,23 @@ extern "C" int emul_buffer_cached(enum emul_buffer_class buffer_class)
  *
  * The page range is registered once per chunk, a new object only costs
  * the zeroing. A chunk that becomes empty is kept for the client's next
- * objects up to SPARE_BYTES, else (and when the client is gone) it goes
- * back to the driver's quota.
+ * objects up to SPARE_BYTES, else its memory is reused by the client's Dma
+ * session.
  */
 struct genode_shared_dataspace::Chunk : Genode::List<Chunk>::Element
 {
+	struct Pool;
+
 	Lx_kit::Mem_allocator::Buffer &buffer;
 	enum emul_buffer_class  const  buffer_class;
-	unsigned                const  owner;
+	Pool                          &pool;
 	Genode::Allocator_avl          range { &Lx_kit::env().heap };
 	Genode::size_t                 used  { 0 };
 
 	Chunk(Lx_kit::Mem_allocator::Buffer &buffer,
-	      enum emul_buffer_class buffer_class, unsigned owner)
+	      enum emul_buffer_class buffer_class, Pool &pool)
 	:
-		buffer(buffer), buffer_class(buffer_class), owner(owner)
+		buffer(buffer), buffer_class(buffer_class), pool(pool)
 	{
 		if (range.add_range(buffer.virt_addr(), buffer.size()).failed())
 			Genode::error("chunk of GEM buffers: add_range failed");
@@ -126,48 +126,116 @@ struct genode_shared_dataspace::Chunk : Genode::List<Chunk>::Element
 };
 
 
+/*
+ * GPU memory of one client
+ *
+ * The pool outlives the client's session if objects do (a group that is
+ * still on the GPU), and is destroyed with the last one.
+ */
+struct genode_shared_dataspace::Chunk::Pool : Genode::List<Pool>::Element
+{
+	Pool(Pool const &) = delete;
+	Pool &operator = (Pool const &) = delete;
+
+	unsigned const id;
+
+	emul_buffer_payer *payer;   /* nullptr once the session is gone */
+
+	bool open = true;
+
+	Dma::Connection dma { Lx_kit::env().env };
+
+	Lx_kit::Mem_allocator cached {
+		Lx_kit::env().env, Lx_kit::env().heap, dma,
+		Lx_kit::env().memory_map, Genode::CACHED };
+
+	Lx_kit::Mem_allocator uncached {
+		Lx_kit::env().env, Lx_kit::env().heap, dma,
+		Lx_kit::env().memory_map, Genode::UNCACHED };
+
+	Genode::List<Chunk> chunks { };
+
+	Genode::size_t size    = 0;   /* of all chunks */
+	Genode::size_t spare   = 0;   /* of the empty chunks */
+	Genode::size_t prepaid = 0;   /* quota of the Dma session without buffer */
+	Genode::size_t missing = 0;   /* what the client could not pay */
+
+	bool headroom_asked = false;
+
+	Pool(unsigned id, emul_buffer_payer &payer) : id(id), payer(&payer) { }
+
+	Genode::size_t avail() const { return payer ? payer->avail_gpu_quota() : 0; }
+
+	bool pay(Genode::size_t amount)
+	{
+		Genode::size_t const need = amount > prepaid ? amount - prepaid : 0;
+
+		if (need) {
+			/*
+			 * The driver used quota of its sessions for itself: an upgrade
+			 * would wait for the parent, maybe forever
+			 */
+			if (need > Lx_kit::env().env.pd().stats().ram.avail().value) {
+				Genode::error("the driver lacks ", need, " bytes its client paid");
+				return false;
+			}
+			if (!payer || !payer->try_withdraw_gpu_quota(need)) {
+				missing = Genode::max(missing, Funding::missing(avail(), need));
+				return false;
+			}
+			dma.upgrade_ram(need);
+			prepaid += need;
+		}
+		prepaid -= amount;
+		return true;
+	}
+};
+
+
 namespace {
 
 	using Chunk = genode_shared_dataspace::Chunk;
+	using Pool  = Chunk::Pool;
 
 	enum : Genode::size_t {
-		CHUNK_SIZE  = 32ul << 20,
-		SPARE_BYTES = 64ul << 20,   /* empty chunks kept */
-	};
+		SPARE_BYTES = 32ul << 20,   /* empty chunks a client keeps */
 
-	enum { OWNERS = 32 };
-
-	Genode::List<Chunk> _chunks { };
-	Genode::size_t      _spare      = 0;
-	unsigned            _live[OWNERS] { };   /* clients with an open session */
-	unsigned            _next_owner = 1;
-
-	bool _owner_live(unsigned owner)
-	{
-		if (!owner) return false;
-		for (unsigned o : _live) if (o == owner) return true;
-		return false;
-	}
-
-	/*
-	 * Quota the Dma session holds for buffers ahead of their allocation
-	 *
-	 * Without, an allocation that finds the session short of quota upgrades
-	 * it by its own size through the parent and retries ('Dma::Connection'):
-	 * a round trip through the runtime per buffer, 8 ms on the Pixel 7 even
-	 * for small ones. Upgraded in chunks instead; the quota of a freed
-	 * buffer stays with the session.
-	 */
-	Genode::size_t _prepaid = 0;
-
-	enum : Genode::size_t {
-		PREPAY_CHUNK = 64ul << 20,
+		/* the client pays for its Dma session: quota and session object */
+		POOL_OVERHEAD = 128ul << 10,
 
 		/* kept for the driver's heap and kernel memory */
 		RESERVE = 32ul << 20,
 	};
 
+	Genode::List<Pool> _pools { };
+	unsigned           _next_id = 1;
+
 	struct Out_of_quota { };
+
+	Pool *_pool(unsigned id)
+	{
+		for (Pool *p = _pools.first(); p; p = p->next())
+			if (p->id == id) return p;
+		return nullptr;
+	}
+
+	Lx_kit::Mem_allocator &_allocator(Pool *pool, enum emul_buffer_class buffer_class)
+	{
+		if (pool)
+			return _cached(buffer_class) ? pool->cached : pool->uncached;
+
+		return _cached(buffer_class) ? Lx_kit::env().memory
+		                             : Lx_kit::env().uncached_memory;
+	}
+
+	/* quota of the clients that they did not spend yet, part of the driver's */
+	Genode::size_t _unspent()
+	{
+		Genode::size_t sum = 0;
+		for (Pool const *p = _pools.first(); p; p = p->next())
+			sum += p->avail();
+		return sum;
+	}
 
 	/*
 	 * An upgrade beyond the driver's own quota would become a resource
@@ -175,32 +243,22 @@ namespace {
 	 * maybe never (Sculpt's runtime does not answer). The object fails
 	 * instead.
 	 */
-	void _prepay(Genode::size_t size)
+	void _check_driver_quota(Genode::size_t size)
 	{
-		if (_prepaid < size) {
-			Genode::size_t const avail = Lx_kit::env().env.pd().stats().ram.avail().value;
-			Genode::size_t const need  = size - _prepaid;
-
-			Genode::size_t chunk = need > PREPAY_CHUNK ? need : PREPAY_CHUNK;
-			if (chunk + RESERVE > avail)
-				chunk = need;
-			if (chunk + RESERVE > avail) {
-				Genode::error("GEM buffer of ", size, " bytes exceeds the driver's RAM quota");
-				throw Out_of_quota();
-			}
-			Lx_kit::env().dma.upgrade_ram(chunk);
-			_prepaid += chunk;
+		if (size + RESERVE + _unspent() > Lx_kit::env().env.pd().stats().ram.avail().value) {
+			Genode::error("GEM buffer of ", size, " bytes exceeds the driver's RAM quota");
+			throw Out_of_quota();
 		}
-		_prepaid -= size;
 	}
 
 	/* throws if the Dma session cannot provide the buffer */
-	Lx_kit::Mem_allocator::Buffer &_alloc_buffer(Genode::size_t size,
+	Lx_kit::Mem_allocator::Buffer &_alloc_buffer(Pool *pool, Genode::size_t size,
 	                                             enum emul_buffer_class buffer_class)
 	{
-		_prepay(size);
+		if (!pool)
+			_check_driver_quota(size);
 
-		Lx_kit::Mem_allocator::Buffer &b = _allocator(buffer_class).alloc_buffer(size);
+		Lx_kit::Mem_allocator::Buffer &b = _allocator(pool, buffer_class).alloc_buffer(size);
 
 		lx_emul_add_page_range((void *)b.virt_addr(), b.size());
 
@@ -217,59 +275,134 @@ namespace {
 		return b;
 	}
 
-	void _release_buffer(Lx_kit::Mem_allocator::Buffer &b,
+	void _release_buffer(Pool *pool, Lx_kit::Mem_allocator::Buffer &b,
 	                     enum emul_buffer_class buffer_class)
 	{
-		_prepaid += b.size();
 		lx_emul_remove_page_range((void *)b.virt_addr(), b.size());
-		_allocator(buffer_class).free_buffer((void *)b.virt_addr());
+		_allocator(pool, buffer_class).free_buffer((void *)b.virt_addr());
 	}
 
+	/* the chunk must be empty */
 	void _release_chunk(Chunk &chunk)
 	{
-		_chunks.remove(&chunk);
-		_release_buffer(chunk.buffer, chunk.buffer_class);
+		Pool &pool = chunk.pool;
+		Genode::size_t const size = chunk.buffer.size();
+
+		pool.chunks.remove(&chunk);
+		_release_buffer(&pool, chunk.buffer, chunk.buffer_class);
+		pool.size    -= size;
+		pool.prepaid += size + Funding::DS_OVERHEAD;
 		Genode::destroy(Lx_kit::env().heap, &chunk);
 	}
-}
 
+	/* closes the Dma session, whose quota returns to the driver */
+	void _destroy_if_unused(Pool &pool)
+	{
+		if (pool.open || pool.chunks.first())
+			return;
 
-extern "C" unsigned emul_buffer_pool_open(void)
-{
-	for (unsigned &o : _live)
-		if (!o) { o = _next_owner++; return o; }
-
-	return 0;   /* dataspaces of its own for this client */
-}
-
-
-extern "C" void emul_buffer_pool_close(unsigned owner)
-{
-	if (!owner)
-		return;
-
-	for (unsigned &o : _live)
-		if (o == owner) o = 0;
-
-	/* the others go when their last buffer is freed */
-	for (Chunk *c = _chunks.first(), *next = nullptr; c; c = next) {
-		next = c->next();
-		if (c->owner == owner && !c->used) {
-			_spare -= c->buffer.size();
-			_release_chunk(*c);
-		}
+		_pools.remove(&pool);
+		Genode::destroy(Lx_kit::env().heap, &pool);
 	}
 }
 
 
-static genode_shared_dataspace *_alloc_in_chunk(Genode::size_t size,
-                                                enum emul_buffer_class buffer_class,
-                                                unsigned owner)
+extern "C" unsigned emul_buffer_pool_open(struct emul_buffer_payer *payer)
+{
+	if (!payer->try_withdraw_gpu_quota(POOL_OVERHEAD)) {
+		Genode::error("quota of the Gpu session too low for its Dma session");
+		return 0;
+	}
+
+	try {
+		Pool &pool = *new (Lx_kit::env().heap) Pool(_next_id++, *payer);
+		_pools.insert(&pool);
+		return pool.id;
+	} catch (...) {
+		Genode::error("could not open the Dma session of a Gpu session");
+		return 0;
+	}
+}
+
+
+extern "C" void emul_buffer_pool_close(unsigned id)
+{
+	Pool * const pool = _pool(id);
+	if (!pool)
+		return;
+
+	pool->open = false;
+
+	/* the others go when their last buffer is freed */
+	for (Chunk *c = pool->chunks.first(), *next = nullptr; c; c = next) {
+		next = c->next();
+		if (!c->used)
+			_release_chunk(*c);
+	}
+	_destroy_if_unused(*pool);
+}
+
+
+extern "C" void emul_buffer_pool_begin(unsigned id)
+{
+	if (Pool * const pool = _pool(id))
+		pool->missing = 0;
+}
+
+
+extern "C" unsigned long emul_buffer_pool_missing(unsigned id)
+{
+	Pool * const pool = _pool(id);
+
+	return pool ? pool->missing : 0;
+}
+
+
+extern "C" unsigned long emul_buffer_pool_low_headroom(unsigned id)
+{
+	Pool * const pool = _pool(id);
+	if (!pool || pool->headroom_asked)
+		return 0;
+
+	Genode::size_t const avail = pool->avail() + pool->prepaid;
+	if (avail >= Funding::LOW_HEADROOM)
+		return 0;
+
+	pool->headroom_asked = true;
+	return Funding::missing(avail, 0);
+}
+
+
+void emul_buffer_payer::upgraded()
+{
+	for (Pool *p = _pools.first(); p; p = p->next())
+		if (p->payer == this) p->headroom_asked = false;
+}
+
+
+Genode::size_t emul_buffer_payer::gpu_memory() const
+{
+	Genode::size_t sum = 0;
+	for (Pool const *p = _pools.first(); p; p = p->next())
+		if (p->payer == this) sum += p->size + p->prepaid + POOL_OVERHEAD;
+	return sum;
+}
+
+
+void emul_buffer_payer::leave()
+{
+	for (Pool *p = _pools.first(); p; p = p->next())
+		if (p->payer == this) p->payer = nullptr;
+}
+
+
+static genode_shared_dataspace *_alloc_in_chunk(Pool &pool, Genode::size_t size,
+                                                enum emul_buffer_class buffer_class)
 {
 	using namespace Genode;
 
-	for (Chunk *c = _chunks.first(); c; c = c->next()) {
-		if (c->owner != owner || c->buffer_class != buffer_class)
+	for (Chunk *c = pool.chunks.first(); c; c = c->next()) {
+		if (c->buffer_class != buffer_class)
 			continue;
 
 		bool const was_empty = !c->used;
@@ -279,7 +412,7 @@ static genode_shared_dataspace *_alloc_in_chunk(Genode::size_t size,
 			continue;
 
 		if (was_empty)
-			_spare -= c->buffer.size();
+			pool.spare -= c->buffer.size();
 
 		/* a new object reads zeros, also through the GPU */
 		void * const virt = (void *)(c->buffer.virt_addr() + offset);
@@ -302,29 +435,36 @@ emul_buffer_alloc(unsigned long size, enum emul_buffer_class buffer_class,
 
 	size = (size + 0xfff) & ~0xffful;
 
-	/*
-	 * The memory comes from the driver's own quota (Dma session of the
-	 * platform driver): a client that asks for more than is left gets
-	 * ENOMEM instead of taking the driver down.
-	 */
 	try {
-		if (!_owner_live(owner)) {
-			Lx_kit::Mem_allocator::Buffer &b = _alloc_buffer(size, buffer_class);
+		if (!owner) {
+			Lx_kit::Mem_allocator::Buffer &b = _alloc_buffer(nullptr, size, buffer_class);
 			return new (Lx_kit::env().heap)
 				genode_shared_dataspace { b, nullptr, 0, b.size() };
 		}
 
-		if (genode_shared_dataspace * const ds = _alloc_in_chunk(size, buffer_class, owner))
+		Pool * const pool = _pool(owner);
+		if (!pool || !pool->open)
+			return nullptr;
+
+		if (genode_shared_dataspace * const ds = _alloc_in_chunk(*pool, size, buffer_class))
 			return ds;
 
-		/* a new chunk, of the object's size if it is larger */
-		Lx_kit::Mem_allocator::Buffer &b =
-			_alloc_buffer(max(size, (size_t)CHUNK_SIZE), buffer_class);
-		Chunk &chunk = *new (Lx_kit::env().heap) Chunk(b, buffer_class, owner);
-		_chunks.insert(&chunk);
-		_spare += b.size();
+		/* no message: the client is asked for the quota */
+		size_t const chunk_size = Funding::chunk_size(pool->size, size);
+		if (!pool->pay(chunk_size + Funding::DS_OVERHEAD))
+			return nullptr;
 
-		return _alloc_in_chunk(size, buffer_class, owner);
+		/* the payment stays with the pool if the allocation fails */
+		pool->prepaid += chunk_size + Funding::DS_OVERHEAD;
+		Lx_kit::Mem_allocator::Buffer &b = _alloc_buffer(pool, chunk_size, buffer_class);
+		pool->prepaid -= chunk_size + Funding::DS_OVERHEAD;
+
+		Chunk &chunk = *new (Lx_kit::env().heap) Chunk(b, buffer_class, *pool);
+		pool->chunks.insert(&chunk);
+		pool->size  += b.size();
+		pool->spare += b.size();
+
+		return _alloc_in_chunk(*pool, size, buffer_class);
 
 	} catch (...) {
 		Genode::error("allocation of a ", size, "-byte GEM buffer failed");
@@ -335,12 +475,12 @@ emul_buffer_alloc(unsigned long size, enum emul_buffer_class buffer_class,
 
 extern "C" void
 emul_buffer_free(struct genode_shared_dataspace *ds,
-                 enum emul_buffer_class buffer_class, unsigned)
+                 enum emul_buffer_class buffer_class)
 {
 	Chunk * const chunk = ds->chunk;
 
 	if (!chunk) {
-		_release_buffer(ds->buffer, buffer_class);
+		_release_buffer(nullptr, ds->buffer, buffer_class);
 		Genode::destroy(Lx_kit::env().heap, ds);
 		return;
 	}
@@ -351,12 +491,15 @@ emul_buffer_free(struct genode_shared_dataspace *ds,
 	if (chunk->used)
 		return;
 
-	if (_owner_live(chunk->owner) && _spare + chunk->buffer.size() <= SPARE_BYTES) {
-		_spare += chunk->buffer.size();
+	Pool &pool = chunk->pool;
+
+	if (pool.open && pool.spare + chunk->buffer.size() <= SPARE_BYTES) {
+		pool.spare += chunk->buffer.size();
 		return;
 	}
 
 	_release_chunk(*chunk);
+	_destroy_if_unused(pool);
 }
 
 

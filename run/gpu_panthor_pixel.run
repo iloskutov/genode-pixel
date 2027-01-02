@@ -17,7 +17,7 @@
 #
 # Environment variables:
 #
-#   GPU_RAM=256M     RAM of the driver, the source of all buffer objects
+#   GPU_RAM=128M     RAM of the driver, without the clients' buffer objects
 #   BO_CACHED=no     driver without cached buffer objects, the test then checks
 #                    that the flag BO_WB_MMAP is refused
 #
@@ -27,7 +27,7 @@ assert {[have_board google_pixel7]}
 proc env_or { name default } {
 	return [expr {[info exists ::env($name)] ? $::env($name) : $default}] }
 
-set gpu_ram   [env_or GPU_RAM   256M]
+set gpu_ram   [env_or GPU_RAM   128M]
 set bo_cached [env_or BO_CACHED yes]
 set mali_fw   [exec [genode_dir]/tool/ports/current --no-print-directory mali_firmware]/mali_csffw.bin
 
@@ -84,7 +84,7 @@ config
     + service Dma      | + child platform
     + any-service      | + parent
 
-+ start test-gpu_panthor | caps: 150 | ram: 16M
++ start test-gpu_panthor | caps: 150 | ram: 128M
   + route
     + service Timer | + child timer
     + service Gpu   | + child panthor_gpu

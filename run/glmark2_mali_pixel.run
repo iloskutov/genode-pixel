@@ -64,8 +64,8 @@
 #   SIZE=800x600     window size
 #   OFFSCREEN=yes    render into a framebuffer object with glFinish per frame:
 #                    nothing is copied, the panel shows nothing
-#   GLMARK2_RAM=1G   RAM of glmark2
-#   GPU_RAM=512M     RAM of the GPU driver, the source of all buffer objects
+#   GLMARK2_RAM=1G   RAM of glmark2, which also pays for its GPU memory
+#   GPU_RAM=128M     RAM of the GPU driver itself
 #
 
 assert {[have_board google_pixel7]}
@@ -76,7 +76,7 @@ proc env_or { name default } {
 set duration    [env_or DURATION    5]
 set size        [env_or SIZE        800x600]
 set glmark2_ram [env_or GLMARK2_RAM 1G]
-set gpu_ram     [env_or GPU_RAM     512M]
+set gpu_ram     [env_or GPU_RAM     128M]
 set mali_fw     [exec [genode_dir]/tool/ports/current --no-print-directory mali_firmware]/mali_csffw.bin
 
 if {![file isfile $mali_fw]} {
@@ -165,7 +165,7 @@ config
   + provides | + service Timer
   + route | + any-service | + parent
 
-+ start platform | caps: 200 | ram: 4M | managing_system: yes
++ start platform | caps: 400 | ram: 4M | managing_system: yes
   + binary gs201_platform
   + provides
     + service Platform

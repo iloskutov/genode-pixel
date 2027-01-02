@@ -47,7 +47,7 @@
 #
 # Environment variables:
 #
-#   GPU_RAM=512M     RAM of the driver
+#   GPU_RAM=128M     RAM of the driver itself, the test pays for its GPU memory
 #
 
 assert {[have_board google_pixel7]}
@@ -55,7 +55,7 @@ assert {[have_board google_pixel7]}
 proc env_or { name default } {
 	return [expr {[info exists ::env($name)] ? $::env($name) : $default}] }
 
-set gpu_ram [env_or GPU_RAM 512M]
+set gpu_ram [env_or GPU_RAM 128M]
 set mali_fw [exec [genode_dir]/tool/ports/current --no-print-directory mali_firmware]/mali_csffw.bin
 
 if {![file isfile $mali_fw]} {
@@ -95,7 +95,7 @@ config
   + provides | + service Timer
   + route | + any-service | + parent
 
-+ start platform | caps: 150 | ram: 4M | managing_system: yes
++ start platform | caps: 400 | ram: 4M | managing_system: yes
   + binary gs201_platform
   + provides
     + service Platform
@@ -116,7 +116,7 @@ config
     + service Dma      | + child platform
     + any-service      | + parent
 
-+ start test-mesa26_egl | caps: 1500 | ram: 256M
++ start test-mesa26_egl | caps: 1500 | ram: 512M
   + config
     + libc | stdout: /dev/log | stderr: /dev/log | rtc: /dev/rtc
     + vfs

@@ -23,6 +23,7 @@ extern "C" {
 
 struct task_struct;
 struct genode_shared_dataspace;
+struct emul_buffer_payer;
 
 /*
  * Request types, the values of 'Gpu::Panthor::Op'
@@ -71,7 +72,7 @@ enum { LX_DRM_FLAG_SAMPLE_FLUSH_ID = 1 };
  *
  * \return session handle, NULL if there is no DRM device
  */
-void *lx_drm_open(void);
+void *lx_drm_open(struct emul_buffer_payer *payer);
 
 /**
  * Close the session's file descriptors and its DRM file
@@ -98,6 +99,11 @@ unsigned lx_drm_payload_size(unsigned op);
  */
 int lx_drm_tunnel(void *drm, unsigned op, unsigned flags, unsigned version,
                   void *payload);
+
+/**
+ * Client's pool of buffers for the functions 'emul_buffer_pool_...' (emul.h)
+ */
+unsigned lx_drm_pool(void *drm);
 
 /**
  * Current value of the GPU's LATEST_FLUSH_ID register

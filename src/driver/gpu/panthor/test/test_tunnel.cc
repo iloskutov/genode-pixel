@@ -517,7 +517,7 @@ static void test_bo_import()
 	CHECK(msg.finish());
 
 	CHECK_EQ(b.header().size, sizeof(Header) + sizeof(Bo_import));
-	CHECK_EQ(b.header().version & 0xffffu, 3u);
+	CHECK_EQ(b.header().version & 0xffffu, 4u);
 	CHECK(b.check() == Check::OK);
 
 	/* relocation leaves the payload alone */

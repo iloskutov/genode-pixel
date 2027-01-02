@@ -32,6 +32,9 @@ vpath %.c  $(PRG_DIR)
 
 # the workqueue of runtime PM, created by kernel/power/main.c in Linux
 CC_OPT_drivers/base/power/runtime += -Dpm_wq=system_unbound_wq
+
+# wrapped by lx_drm.c, which finds the client that pays for the object
+CC_OPT_drivers/gpu/drm/panthor/panthor_gem += -Dpanthor_kernel_bo_create=panthor_kernel_bo_create_orig
 vpath %.cc $(PRG_DIR)
 
 #

@@ -148,7 +148,15 @@ struct Test::Main
 		if (!msg.finish())
 			_fail("message does not fit into the exchange buffer");
 
-		return _execute_raw();
+		int32_t result = _execute_raw();
+
+		/* pay for the GPU memory, then execute the same message again */
+		while (result == -LX_EDQUOT) {
+			_gpu.upgrade_ram((size_t)_header().flush_id*1024);
+			_header().state = Header::NEW;
+			result = _execute_raw();
+		}
+		return result;
 	}
 
 	void _expect(Message &msg, int32_t expected, char const *what)

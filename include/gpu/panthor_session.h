@@ -140,8 +140,8 @@
  * A fresh cached object is zeroed and its cache cleaned and invalidated
  * by the driver.
  *
- * Compatibility: a client of protocol 1.0 does not know the flag, gets
- * uncached objects and works unchanged. A client of 1.1 at a driver of 1.0
+ * Compatibility: a client that does not know the flag gets uncached
+ * objects. A client of 1.1 at a driver of 1.0
  * sees 'bo_cached' 0.
  *
  * Objects in shared dataspaces (protocol 1.2)
@@ -154,8 +154,7 @@
  * larger dataspaces of the session instead (per kind of memory, cached or
  * uncached). Such a client attaches the range [offset, offset + size of
  * the object) of the dataspace 'map_cpu' returns, with the offset of
- * Op::BO_MMAP_OFFSET. A client of 1.1 or older gets a dataspace of its
- * own per object, as before. The other objects of the dataspace are the
+ * Op::BO_MMAP_OFFSET. The other objects of the dataspace are the
  * session's own, or zeroed memory: a new object is zeroed (and its cache
  * cleaned) by the driver as before.
  *
@@ -194,6 +193,31 @@
  * with ENOENT until the dataspace is registered again.
  *
  * Compatibility: a driver of 1.2 or older answers BO_IMPORT with ENOSYS.
+ *
+ * GPU memory paid by the client (protocol 1.4)
+ * --------------------------------------------
+ *
+ * The RAM quota of the Gpu session pays for all GPU memory of the client:
+ * its buffer objects, and what the driver allocates for it (ring buffers,
+ * tiler heaps). Freed memory is reused for the client's next objects, the
+ * quota returns when the session is closed.
+ *
+ * If the quota does not suffice, a message is answered with the result
+ * -LX_EDQUOT and the missing amount in KiB in 'flush_id'. The request had no
+ * effect and the message (payload and data) is unchanged: the client
+ * upgrades the session by that amount ('Gpu::Connection::upgrade_ram') and
+ * executes the same message again, with 'state' set to NEW. A client that
+ * cannot upgrade takes it as ENOMEM.
+ *
+ * Op::GROUP_SUBMIT is answered like that as well if too little quota is left
+ * for the growth of the tiler heaps while the job runs. This is asked for
+ * once until the session is upgraded: a client that cannot pay executes the
+ * message again, and the GPU renders in several passes if a heap cannot grow.
+ *
+ * Compatibility: a driver of 1.3 or older pays itself and never answers
+ * -LX_EDQUOT. A client of 1.3 or older gets ENOMEM for what its initial
+ * donation does not cover. A client of 1.1 or older, which does not know that
+ * its objects share dataspaces, gets EINVAL for Op::BO_CREATE.
  */
 
 /*
@@ -216,7 +240,7 @@ namespace Gpu { namespace Panthor {
 	enum : uint32_t {
 		MAGIC         = 0x52485450,   /* "PTHR" */
 		VERSION_MAJOR = 1,            /* incompatible changes */
-		VERSION_MINOR = 3,            /* additions */
+		VERSION_MINOR = 4,            /* additions */
 		VERSION       = (VERSION_MAJOR << 16) | VERSION_MINOR,
 	};
 
@@ -302,6 +326,7 @@ namespace Gpu { namespace Panthor {
 		LX_ETIME       = 62,    /* syncobj wait timed out */
 		LX_EPROTO      = 71,    /* malformed message */
 		LX_EOPNOTSUPP  = 95,
+		LX_EDQUOT      = 122,   /* the session lacks quota (protocol 1.4) */
 		LX_ECANCELED   = 125,
 		LX_ERESTARTSYS = 512,   /* wait interrupted (session is closing) */
 	};
@@ -445,7 +470,8 @@ struct Gpu::Panthor::Header
 	uint32_t flags;      /* in:  Flags, unknown bits are refused */
 	uint32_t state;      /* out: State */
 	int32_t  result;     /* out: 0 or negative Linux errno */
-	uint32_t flush_id;   /* out: LATEST_FLUSH_ID at completion */
+	uint32_t flush_id;   /* out: LATEST_FLUSH_ID at completion, with result
+	                             -LX_EDQUOT the missing RAM quota in KiB */
 };
 
 

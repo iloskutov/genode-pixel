@@ -73,8 +73,7 @@ struct genode_shared_dataspace *emul_buffer_alloc(unsigned long size,
                                                   enum emul_buffer_class,
                                                   unsigned owner);
 
-void emul_buffer_free(struct genode_shared_dataspace *, enum emul_buffer_class,
-                      unsigned owner);
+void emul_buffer_free(struct genode_shared_dataspace *, enum emul_buffer_class);
 
 void *emul_buffer_virt_addr(struct genode_shared_dataspace *);
 
@@ -94,25 +93,42 @@ struct emul_shmem_buffer
 	void                           *addr;
 	struct page                    *pages;
 	enum emul_buffer_class          buffer_class;
-	unsigned                        owner;   /* client, 0: the driver */
+};
+
+/*
+ * Class and client of the shmem files a task creates, by default
+ * EMUL_BUFFER_KERNEL and the driver. A task announces them in its
+ * 'journal_info', which is the task's own even if it blocks meanwhile.
+ */
+struct emul_shmem_origin
+{
+	enum emul_buffer_class buffer_class;
+	unsigned               owner;   /* client, 0: the driver */
 };
 
 /**
- * Class and client of the shmem files the calling task creates from now on
+ * Client whose buffers come out of larger dataspaces of its own
+ * (shared_buffer.cc), paid by its Gpu session: a dataspace per object cost
+ * 6-15 ms on the Pixel 7 (platform driver, core), and Mesa creates objects
+ * all the time. The buffers of owner 0 have dataspaces of their own and are
+ * paid by the driver.
+ *
+ * \return owner for 'emul_shmem_origin', 0 on error
  */
-void emul_shmem_class_for_current(enum emul_buffer_class, unsigned owner);
+struct emul_buffer_payer;
+unsigned emul_buffer_pool_open(struct emul_buffer_payer *);
+void     emul_buffer_pool_close(unsigned owner);
+
+/* quota in bytes the client lacked since 'begin', 0 if none */
+void          emul_buffer_pool_begin(unsigned owner);
+unsigned long emul_buffer_pool_missing(unsigned owner);
 
 /**
- * Client whose buffers come out of larger dataspaces of its own
- * (shared_buffer.cc): a dataspace per object cost 6-15 ms on the Pixel 7
- * (platform driver, core), and Mesa creates objects all the time. The
- * buffers of owner 0 (the driver, older clients) have dataspaces of their
- * own.
- *
- * \return owner for 'emul_shmem_class_for_current', 0 if none is left
+ * Quota to ask the client for, so that its tiler heaps can grow while the
+ * GPU works. Returns 0 if there is enough or if the client was asked and did
+ * not upgrade its session since.
  */
-unsigned emul_buffer_pool_open(void);
-void     emul_buffer_pool_close(unsigned owner);
+unsigned long emul_buffer_pool_low_headroom(unsigned owner);
 
 
 /*

@@ -44,6 +44,7 @@
 
 #include <../drivers/gpu/drm/panthor/panthor_device.h>
 #include <../drivers/gpu/drm/panthor/panthor_gem.h>
+#include <../drivers/gpu/drm/panthor/panthor_mmu.h>
 #include <../drivers/gpu/drm/panthor/panthor_regs.h>
 
 #include <lx_emul/alloc.h>
@@ -112,13 +113,58 @@ struct lx_drm_bo_import
 };
 
 
+/* PANTHOR_MAX_VMS_PER_FILE (panthor_mmu.c) */
+enum { EMUL_VM_MAX = 32 };
+
+
 struct lx_drm_private
 {
 	struct file           *file;
 	struct inode          *inode;
 	struct emul_fd_table   fds;
 	unsigned               pool;   /* objects in shared dataspaces (shared_buffer.cc) */
+	struct list_head       node;   /* in '_clients' */
+
+	/* VMs of the client by handle, index 0 is not used */
+	struct panthor_vm     *vms[EMUL_VM_MAX + 1];
 };
+
+static LIST_HEAD(_clients);
+
+
+/*
+ * Buffer objects the driver creates for a client (ring buffers, tiler
+ * heaps): the client pays for them, found by the VM they are mapped to. A
+ * tiler heap also grows in a work queue, where nothing else tells the
+ * client. The driver's function has the name 'panthor_kernel_bo_create_orig'
+ * (target.mk).
+ */
+struct panthor_kernel_bo *
+panthor_kernel_bo_create_orig(struct panthor_device *, struct panthor_vm *,
+                              size_t, u32, u32, u64, char const *);
+
+struct panthor_kernel_bo *
+panthor_kernel_bo_create(struct panthor_device *ptdev, struct panthor_vm *vm,
+                         size_t size, u32 bo_flags, u32 vm_map_flags,
+                         u64 gpu_va, char const *name)
+{
+	struct emul_shmem_origin  origin = { .buffer_class = EMUL_BUFFER_KERNEL };
+	struct lx_drm_private    *prv;
+	struct panthor_kernel_bo *bo;
+	void * const              saved = current->journal_info;
+	unsigned i;
+
+	list_for_each_entry(prv, &_clients, node)
+		for (i = 1; i <= EMUL_VM_MAX; i++)
+			if (vm && prv->vms[i] == vm)
+				origin.owner = prv->pool;
+
+	current->journal_info = &origin;
+	bo = panthor_kernel_bo_create_orig(ptdev, vm, size, bo_flags, vm_map_flags,
+	                                   gpu_va, name);
+	current->journal_info = saved;
+	return bo;
+}
 
 
 /*
@@ -128,7 +174,7 @@ struct lx_drm_private
 static unsigned const _minors[] = { 128, 0 };
 
 
-void *lx_drm_open(void)
+void *lx_drm_open(struct emul_buffer_payer *payer)
 {
 	struct lx_drm_private *prv;
 	unsigned i;
@@ -172,7 +218,16 @@ void *lx_drm_open(void)
 	}
 
 	emul_fd_table_attach(&prv->fds);
-	prv->pool = emul_buffer_pool_open();
+	INIT_LIST_HEAD(&prv->node);
+
+	if (payer) {
+		prv->pool = emul_buffer_pool_open(payer);
+		if (!prv->pool) {
+			lx_drm_close(prv);
+			return NULL;
+		}
+		list_add(&prv->node, &_clients);
+	}
 
 	return prv;
 
@@ -204,7 +259,8 @@ void lx_drm_close(void *p)
 	else
 		printk("lx_drm_close: DRM file has no release function\n");
 
-	/* objects freed after this go back to the driver's quota */
+	list_del(&prv->node);
+
 	emul_buffer_pool_close(prv->pool);
 
 	kfree(prv->file);
@@ -613,24 +669,28 @@ static int _bo_create(struct lx_drm_private *prv, struct drm_panthor_bo_create *
 {
 	u32 const flags  = args->flags;
 	int const cached = bo_create_cached(flags, emul_config_bo_cached());
+	struct emul_shmem_origin origin;
 	int err;
 
 	if (cached < 0)
 		return -EINVAL;
 
+	/* the object lies in a shared dataspace, at BO_MMAP_OFFSET (protocol 1.2) */
+	if ((version & 0xffff) < 2)
+		return -EINVAL;
+
 	args->flags = flags & ~(u32)BO_SYNC_FLAG_WB_MMAP;
 
-	/*
-	 * The object's backing store is for a client (lx_emul.c), in a shared
-	 * dataspace for a client that knows BO_MMAP_OFFSET (protocol 1.2)
-	 */
-	emul_shmem_class_for_current(cached ? EMUL_BUFFER_CLIENT_CACHED
-	                                    : EMUL_BUFFER_CLIENT,
-	                             (version & 0xffff) >= 2 ? prv->pool : 0);
+	/* the object's backing store is for a client (lx_emul.c), which pays */
+	origin = (struct emul_shmem_origin) {
+		.buffer_class = cached ? EMUL_BUFFER_CLIENT_CACHED : EMUL_BUFFER_CLIENT,
+		.owner        = prv->pool };
+
+	current->journal_info = &origin;
 
 	err = drm_ioctl(prv->file, DRM_IOCTL_PANTHOR_BO_CREATE, (unsigned long)args);
 
-	emul_shmem_class_for_current(EMUL_BUFFER_KERNEL, 0);
+	current->journal_info = NULL;
 
 	args->flags = flags;
 	return err;
@@ -688,6 +748,29 @@ static int _bo_mmap_offset(struct lx_drm_private *prv,
 
 	args->offset = emul_buffer_offset(ds);
 	return 0;
+}
+
+
+/*
+ * Remember a new VM of the client for 'panthor_kernel_bo_create'
+ */
+static void _track_vm(struct lx_drm_private *prv, unsigned id)
+{
+	struct panthor_file *pfile = _drm_file(prv)->driver_priv;
+	struct panthor_vm   *vm    = panthor_vm_pool_get_vm(pfile->vms, id);
+
+	if (vm && id <= EMUL_VM_MAX)
+		prv->vms[id] = vm;
+
+	panthor_vm_put(vm);
+}
+
+
+unsigned lx_drm_pool(void *p)
+{
+	struct lx_drm_private *prv = p;
+
+	return prv ? prv->pool : 0;
 }
 
 
@@ -750,6 +833,31 @@ int lx_drm_tunnel(void *p, unsigned op, unsigned flags, unsigned version,
 	case LX_DRM_BO_SYNC:
 		return _bo_sync(prv, payload);
 
+	case LX_DRM_VM_CREATE:
+		{
+			struct drm_panthor_vm_create const *create = payload;
+
+			int const err = drm_ioctl(prv->file, DRM_IOCTL_PANTHOR_VM_CREATE, arg);
+
+			if (!err)
+				_track_vm(prv, create->id);
+
+			return err;
+		}
+
+	case LX_DRM_VM_DESTROY:
+		{
+			struct drm_panthor_vm_destroy const *destroy = payload;
+
+			int const err = drm_ioctl(prv->file, DRM_IOCTL_PANTHOR_VM_DESTROY, arg);
+
+			/* its heaps are gone, a later VM may have the same address */
+			if (!err && destroy->id <= EMUL_VM_MAX)
+				prv->vms[destroy->id] = NULL;
+
+			return err;
+		}
+
 	case LX_DRM_BO_QUERY_INFO:
 		return _bo_query_info(prv, payload);
 
@@ -773,8 +881,6 @@ int lx_drm_tunnel(void *p, unsigned op, unsigned flags, unsigned version,
 		return _bo_mmap_offset(prv, payload);
 
 	case LX_DRM_DEV_QUERY:               cmd = DRM_IOCTL_PANTHOR_DEV_QUERY;          break;
-	case LX_DRM_VM_CREATE:               cmd = DRM_IOCTL_PANTHOR_VM_CREATE;          break;
-	case LX_DRM_VM_DESTROY:              cmd = DRM_IOCTL_PANTHOR_VM_DESTROY;         break;
 	case LX_DRM_VM_BIND:                 cmd = DRM_IOCTL_PANTHOR_VM_BIND;            break;
 	case LX_DRM_VM_GET_STATE:            cmd = DRM_IOCTL_PANTHOR_VM_GET_STATE;       break;
 	case LX_DRM_GROUP_CREATE:            cmd = DRM_IOCTL_PANTHOR_GROUP_CREATE;       break;

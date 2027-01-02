@@ -241,6 +241,9 @@ struct Gpu::Worker
 	struct task_struct *task { nullptr };
 	void               *drm  { nullptr };
 
+	/* pays for the client's GPU memory, used by 'open' only */
+	emul_buffer_payer  *payer { nullptr };
+
 	/*
 	 * Request of the session itself
 	 */
@@ -262,6 +265,9 @@ struct Gpu::Worker
 	int      result   { 0 };
 	uint32_t flush_id { 0 };
 
+	/* quota the client has to add for the message, in KiB */
+	uint32_t quota_missing { 0 };
+
 	/* private, relocated copy of the message */
 	alignas(16) char msg[Panthor::MAX_MESSAGE_SIZE];
 
@@ -269,7 +275,7 @@ struct Gpu::Worker
 	{
 		using namespace Panthor;
 
-		drm = lx_drm_open();
+		drm = lx_drm_open(payer);
 
 		info = { };
 		info.magic                    = MAGIC;
@@ -423,11 +429,39 @@ struct Gpu::Worker
 
 		char * const payload = msg + sizeof(Panthor::Header);
 
-		if (header.op == (uint32_t)Panthor::Op::BO_IMPORT)
-			result = bo_import(*(Panthor::Bo_import *)payload);
-		else
-			result = lx_drm_tunnel(drm, header.op, header.flags, header.version,
-			                       payload);
+		unsigned const pool       = lx_drm_pool(drm);
+		bool     const quota_asks = (header.version & 0xffff) >= 4;
+		unsigned long  missing    = 0;
+
+		emul_buffer_pool_begin(pool);
+
+		/* the job may make the client's tiler heaps grow */
+		if (quota_asks && header.op == (uint32_t)Panthor::Op::GROUP_SUBMIT)
+			missing = emul_buffer_pool_low_headroom(pool);
+
+		if (!missing) {
+			if (header.op == (uint32_t)Panthor::Op::BO_IMPORT)
+				result = bo_import(*(Panthor::Bo_import *)payload);
+			else
+				result = lx_drm_tunnel(drm, header.op, header.flags,
+				                       header.version, payload);
+
+			if (result < 0)
+				missing = emul_buffer_pool_missing(pool);
+
+			if (missing && !quota_asks) {
+				static bool warned = false;
+				if (!warned)
+					warning("client of protocol 1.", header.version & 0xffff,
+					        " cannot pay for its GPU memory");
+				warned  = true;
+				missing = 0;
+			}
+		}
+
+		quota_missing = (uint32_t)((missing + 1023)/1024);
+		if (quota_missing)
+			result = -Panthor::LX_EDQUOT;
 
 		if (canceled) {
 			lx_drm_cancel_done();
@@ -546,7 +580,8 @@ static struct task_struct *create_gpu_task(void *args)
 }
 
 
-class Gpu::Session_component : public Genode::Session_object<Gpu::Session>
+class Gpu::Session_component : public  Genode::Session_object<Gpu::Session>,
+                               private emul_buffer_payer
 {
 	private:
 
@@ -568,6 +603,8 @@ class Gpu::Session_component : public Genode::Session_object<Gpu::Session>
 				elem(*this, space, Buffer_space::Id { .value = id.value })
 			{ }
 		};
+
+		enum { CLOSE_TIMEOUT_US = 1000*1000 };
 
 		Env &_env;
 
@@ -670,7 +707,8 @@ class Gpu::Session_component : public Genode::Session_object<Gpu::Session>
 
 			header.size     = size;
 			header.result   = _worker.result;
-			header.flush_id = _worker.flush_id;
+			header.flush_id = _worker.quota_missing ? _worker.quota_missing
+			                                        : _worker.flush_id;
 			header.state    = Header::DONE;
 
 			/* the client may have freed the buffer meanwhile */
@@ -682,9 +720,13 @@ class Gpu::Session_component : public Genode::Session_object<Gpu::Session>
 
 				char * const shared = buffer.ds.local_addr<char>() + _pending.offset;
 
-				/* the state last: the client may poll it */
-				memcpy(shared + sizeof(Header), msg + sizeof(Header),
-				       size - sizeof(Header));
+				/*
+				 * The state last: the client may poll it. A message that
+				 * lacks quota stays as it is, the client sends it again.
+				 */
+				if (!_worker.quota_missing)
+					memcpy(shared + sizeof(Header), msg + sizeof(Header),
+					       size - sizeof(Header));
 
 				Header &shared_header = *(Header *)shared;
 
@@ -715,6 +757,51 @@ class Gpu::Session_component : public Genode::Session_object<Gpu::Session>
 				Signal_transmitter(_completion_sigh).submit();
 		}
 
+		/*
+		 * emul_buffer_payer interface
+		 */
+		bool try_withdraw_gpu_quota(size_t amount) override
+		{
+			return _ram_quota_guard().try_withdraw(Ram_quota { amount });
+		}
+
+		size_t avail_gpu_quota() const override
+		{
+			return const_cast<Session_component &>(*this)._ram_quota_guard().avail().value;
+		}
+
+		/**
+		 * Wait until the GPU memory of the closed DRM file is free
+		 *
+		 * The parent takes the session's quota back once the session is
+		 * closed, the driver must have it by then. The groups of a client
+		 * that was drawing leave the GPU only after an interrupt.
+		 */
+		void _wait_for_gpu_memory()
+		{
+			struct Limit
+			{
+				bool reached = false;
+				void handle(Duration) { reached = true; }
+			} limit { };
+
+			Timer::One_shot_io_timeout<Limit> timeout {
+				Lx_kit::env().timer, limit, &Limit::handle };
+
+			timeout.schedule(Microseconds { CLOSE_TIMEOUT_US });
+
+			while (gpu_memory() && !limit.reached) {
+				_env.ep().wait_and_dispatch_one_io_signal();
+				Lx_kit::env().scheduler.execute();
+			}
+
+			if (gpu_memory())
+				warning("Gpu session '", label(), "' closed, ",
+				        Number_of_bytes(gpu_memory()), " of GPU memory still in use");
+
+			leave();
+		}
+
 		void _unused(char const *name)
 		{
 			warning(name, " is not used by the panthor driver's Gpu session");
@@ -734,6 +821,7 @@ class Gpu::Session_component : public Genode::Session_object<Gpu::Session>
 			Session_object(env.ep(), resources, label), _env(env)
 		{
 			_worker.notifier = &_notifier;
+			_worker.payer    = this;
 			_worker.task     = create_gpu_task(&_worker);
 
 			if (!_worker.task) {
@@ -752,6 +840,7 @@ class Gpu::Session_component : public Genode::Session_object<Gpu::Session>
 				_worker.notifier = nullptr;
 				_worker.orphan   = true;
 				_run_worker();
+				_wait_for_gpu_memory();
 				throw Service_denied();
 			}
 
@@ -783,6 +872,7 @@ class Gpu::Session_component : public Genode::Session_object<Gpu::Session>
 			 */
 			_worker.orphan = true;
 			_run_worker();
+			_wait_for_gpu_memory();
 
 			/*
 			 * Buffer objects that outlive the session (blocked task,
@@ -796,6 +886,9 @@ class Gpu::Session_component : public Genode::Session_object<Gpu::Session>
 			while (_buffers.apply_any<Exchange_buffer>([&] (Exchange_buffer &buffer) {
 				destroy(_heap, &buffer); })) { }
 		}
+
+
+		void gpu_quota_upgraded() { upgraded(); }
 
 
 		/***************************
@@ -903,6 +996,12 @@ class Gpu::Session_component : public Genode::Session_object<Gpu::Session>
 				return Dataspace_capability();
 			}
 
+			if (!try_withdraw_gpu_quota(size)) {
+				warning("exchange buffer of ", size, " bytes exceeds the "
+				        "session's quota");
+				return Dataspace_capability();
+			}
+
 			try {
 				Exchange_buffer &buffer =
 					*new (_heap) Exchange_buffer(_env, _buffers, id, size);
@@ -912,6 +1011,7 @@ class Gpu::Session_component : public Genode::Session_object<Gpu::Session>
 
 			} catch (...) {
 				warning("exchange buffer ", id.value, " could not be created");
+				_ram_quota_guard().replenish(Ram_quota { size });
 				return Dataspace_capability();
 			}
 		}
@@ -926,6 +1026,7 @@ class Gpu::Session_component : public Genode::Session_object<Gpu::Session>
 			if (!buffer_ptr)
 				return;
 
+			_ram_quota_guard().replenish(Ram_quota { buffer_ptr->ds.size() });
 			destroy(_heap, buffer_ptr);
 			_buffer_count--;
 		}
@@ -1025,6 +1126,7 @@ class Gpu::Root : public Gpu::Root_component
 		{
 			session.upgrade(ram_quota_from_args(args));
 			session.upgrade(cap_quota_from_args(args));
+			session.gpu_quota_upgraded();
 		}
 
 		void _destroy_session(Session_component &session) override
@@ -1074,7 +1176,7 @@ extern "C" void lx_emul_announce_gpu_session(void)
 		}
 	}
 
-	void * const drm     = lx_drm_open();
+	void * const drm     = lx_drm_open(nullptr);
 	bool   const present = (drm != nullptr);
 
 	lx_drm_close(drm);
