@@ -14,11 +14,14 @@
  * SPDX-License-Identifier: MIT
  */
 
+#include <base/attached_dataspace.h>
 #include <base/attached_rom_dataspace.h>
 #include <base/heap.h>
 #include <base/session_label.h>
 #include <packet_stream_tx/rpc_object.h>
+#include <rom_session/client.h>
 #include <root/component.h>
+#include <usb_gadget/bootconfig.h>
 #include <usb_gadget/descriptor.h>
 #include <usb_gadget_session/usb_gadget_session.h>
 
@@ -330,6 +333,45 @@ struct Usb_gadget_driver::Root : Root_component<Session_component>
 		Signal_transmitter(_driver_sigh).submit();
 	}
 
+	/**
+	 * Serial number of the phone with 'prefix', 'fallback' if the boot
+	 * loader told none
+	 */
+	static Text _phone_serial(Env &env, Text const &prefix, Text const &fallback)
+	{
+		Text result = fallback;
+		bool found  = false;
+
+		/*
+		 * Without the ROM, 'Attached_rom_dataspace' would wait forever. Each
+		 * parent on the way to core takes its part of the quota, so it is
+		 * more than core needs.
+		 */
+		Parent::Client client { };
+		Id_space<Parent::Client>::Element const id { client, env.id_space() };
+
+		env.try_session(Rom_session::service_name(), id.id(),
+		                "ram_quota=64K, cap_quota=20, label=\"boot_config\"", Affinity { }
+		).with_result(
+			[&] (Session_capability cap) {
+				{
+					Attached_dataspace const rom { env.rm(),
+						Rom_session_client(static_cap_cast<Rom_session>(cap)).dataspace() };
+
+					found = Usb_gadget::with_bootconfig_value(
+						rom.local_addr<char const>(), rom.size(), "androidboot.serialno",
+						[&] (char const *s, size_t len) { result = Text(prefix, Cstring(s, len)); });
+				}
+				env.close(id.id()); },
+			[&] (Session_error) { });
+
+		if (found)
+			return result;
+
+		warning("no serial number from the boot loader, using \"", fallback, "\"");
+		return result;
+	}
+
 	Root(Env &env, Allocator &md_alloc, Node const &config,
 	     Signal_context_capability driver_sigh)
 	:
@@ -344,6 +386,10 @@ struct Usb_gadget_driver::Root : Root_component<Session_component>
 		_manufacturer = config.attribute_value("manufacturer", Text("Genode"));
 		_product      = config.attribute_value("product",      Text("USB gadget"));
 		_serial       = config.attribute_value("serial",       Text("0001"));
+
+		if (config.has_attribute("serial_prefix"))
+			_serial = _phone_serial(env, config.attribute_value("serial_prefix", Text()),
+			                        _serial);
 
 		_identity.vendor_id    = (unsigned short)config.attribute_value("vendor_id",  0x1d6bu);
 		_identity.product_id   = (unsigned short)config.attribute_value("product_id", 0x0104u);

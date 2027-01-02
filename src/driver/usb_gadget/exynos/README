@@ -14,6 +14,11 @@ function listed in its config is described:
 !          | product: Pixel 7 | serial: 0001 | max_power_ma: 100
 !   + function | label: echo
 
+With the attribute 'serial_prefix', the serial number is this prefix and
+the phone's own number, which the boot loader tells as
+'androidboot.serialno' in its bootconfig (core's ROM 'boot_config').
+'serial' is used if there is none.
+
 A function is matched by the last element of its session label. Before
 the kernel starts, the driver closes the USB switch of the MAX77759's
 Type-C controller and reads the cable orientation via an I2c session
