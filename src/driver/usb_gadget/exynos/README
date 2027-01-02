@@ -17,7 +17,10 @@ function listed in its config is described:
 With the attribute 'serial_prefix', the serial number is this prefix and
 the phone's own number, which the boot loader tells as
 'androidboot.serialno' in its bootconfig (core's ROM 'boot_config').
-'serial' is used if there is none.
+'serial' is used if there is none. With 'report: yes', the report 'device'
+tells the serial number:
+
+! usb_device | serial: 0001
 
 A function is matched by the last element of its session label. Before
 the kernel starts, the driver closes the USB switch of the MAX77759's

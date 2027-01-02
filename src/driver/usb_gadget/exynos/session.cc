@@ -18,6 +18,7 @@
 #include <base/attached_rom_dataspace.h>
 #include <base/heap.h>
 #include <base/session_label.h>
+#include <os/reporter.h>
 #include <packet_stream_tx/rpc_object.h>
 #include <rom_session/client.h>
 #include <root/component.h>
@@ -282,6 +283,8 @@ struct Usb_gadget_driver::Root : Root_component<Session_component>
 
 	Text _manufacturer { }, _product { }, _serial { };
 
+	Constructible<Expanding_reporter> _reporter { };
+
 	Create_result _create_session(char const *args) override
 	{
 		Session_label const label = label_from_args(args);
@@ -397,6 +400,12 @@ struct Usb_gadget_driver::Root : Root_component<Session_component>
 		_identity.manufacturer = _manufacturer.string();
 		_identity.product      = _product.string();
 		_identity.serial       = _serial.string();
+
+		if (config.attribute_value("report", false)) {
+			_reporter.construct(env, "usb_device", "device");
+			_reporter->generate([&] (Generator &g) {
+				g.attribute("serial", _serial); });
+		}
 
 		log("gadget ", Hex(_identity.vendor_id), ":", Hex(_identity.product_id),
 		    " \"", _manufacturer, "\" \"", _product, "\", ", _slot_count, " function(s)");
