@@ -35,6 +35,13 @@ CC_OPT_drivers/base/power/runtime += -Dpm_wq=system_unbound_wq
 
 # wrapped by lx_drm.c, which finds the client that pays for the object
 CC_OPT_drivers/gpu/drm/panthor/panthor_gem += -Dpanthor_kernel_bo_create=panthor_kernel_bo_create_orig
+
+# no request to the firmware gets lost, see doorbell_order.h
+PANTHOR_DIR      := $(addsuffix /src/linux/drivers/gpu/drm/panthor,$(call select_from_ports,linux))
+DOORBELL_CC_OPT  := -I$(PANTHOR_DIR) -include $(PRG_DIR)/doorbell_order.h
+CC_OPT_drivers/gpu/drm/panthor/panthor_fw    += $(DOORBELL_CC_OPT)
+CC_OPT_drivers/gpu/drm/panthor/panthor_sched += $(DOORBELL_CC_OPT)
+
 vpath %.cc $(PRG_DIR)
 
 #
